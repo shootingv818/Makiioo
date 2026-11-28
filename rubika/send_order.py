@@ -125,10 +125,21 @@ def set_strategy(value: str) -> None:
 def _d(obj):
     if isinstance(obj, dict):
         return obj
-    for attr in ("original_update", "_data", "data", "__dict__"):
+    # Same priority as the original rubika_client._data_of(): the real payload
+    # first. `__dict__` is tried LAST and only as a desperate fallback — on a
+    # rubpy response object it is a WRAPPER ({"original_update": {...}, ...}),
+    # so reaching for it early returns a dict that has none of the fields we
+    # want and quietly turns every lookup into None.
+    for attr in ("original_update", "to_dict", "_data", "data"):
         v = getattr(obj, attr, None)
         if isinstance(v, dict):
             return v
+    v = getattr(obj, "__dict__", None)
+    if isinstance(v, dict) and v:
+        inner = v.get("original_update")
+        if isinstance(inner, dict):
+            return inner
+        return v
     return {}
 
 
@@ -164,13 +175,50 @@ def _field(obj, *names):
 
 def _name_of(u) -> str:
     d = _d(u)
-    return (str(d.get("first_name") or "") + " "
+    name = (str(d.get("first_name") or "") + " "
             + str(d.get("last_name") or "")).strip()
+    if name:
+        return name
+    # Same fallbacks as the original rubika_client._name_of().
+    for key in ("name", "title"):
+        if d.get(key):
+            return str(d[key])
+    for attr in ("first_name", "name", "title"):
+        v = getattr(u, attr, None)
+        if v:
+            return str(v)
+    return ""
 
 
 def _guid_of(o) -> str:
+    """As tolerant as the original rubika_client._guid_of().
+
+    The previous version read ONLY `user_guid` / `object_guid` out of a dict.
+    A guid that arrives under `guid`, as an attribute, or nested in a `user`
+    sub-object resolved to "" — and an empty guid is silently fatal here: a
+    chat with no guid never enters the `sigs` map, so its contact is scored as
+    "no chat" (one-way) and loses its place at the front of the send list,
+    while a contact with no guid is dropped from the list altogether.
+    """
+    if o is None:
+        return ""
     d = _d(o)
-    return str(d.get("user_guid") or d.get("object_guid") or "")
+    for key in ("object_guid", "user_guid", "guid"):
+        if d.get(key):
+            return str(d[key])
+    for attr in ("object_guid", "user_guid", "guid"):
+        v = getattr(o, attr, None)
+        if v:
+            return str(v)
+    u = d.get("user")
+    if isinstance(u, dict):
+        for key in ("object_guid", "user_guid", "guid"):
+            if u.get(key):
+                return str(u[key])
+    u = getattr(o, "user", None)
+    if u is not None and u is not o:
+        return _guid_of(u)
+    return ""
 
 
 def presence_of(user) -> dict:
@@ -207,11 +255,21 @@ def presence_of(user) -> dict:
         return {"exact": False, "ts": 0, "bucket": bucket,
                 "online": bucket == "online"}
 
+    # No online_time dict at all. The ORIGINAL layer
+    # (rubika_client._last_online_of) read `last_online` as the PRIMARY source
+    # of truth, so a bare timestamp here is a REAL one and must be treated as
+    # exact. Marking it inexact pushed the contact into the COLD tier, where a
+    # contact seen 60 seconds ago was sent AFTER one seen 25 hours ago — the
+    # last-seen order the owner asked for, silently inverted.
     try:
         ts = int(u.get("last_online") or 0)
     except (TypeError, ValueError):
         ts = 0
-    return {"exact": False, "ts": ts, "bucket": "", "online": False}
+    if ts:
+        age = time.time() - ts
+        return {"exact": True, "ts": ts, "bucket": "",
+                "online": -FUTURE_SKEW_SEC <= age <= ONLINE_WINDOW_SEC}
+    return {"exact": False, "ts": 0, "bucket": "", "online": False}
 
 
 def _day_start(ts: float | None = None) -> int:
@@ -285,8 +343,14 @@ def chat_signals(chat) -> dict:
     except (TypeError, ValueError):
         unseen = 0
     peer = str(c.get("last_seen_peer_mid") or "0").strip()
-    ctype = str((c.get("abs_object") or {}).get("type")
-                or c.get("type") or "").strip().lower()
+    # Same precedence as the original rubika_client._type_of(): the chat's own
+    # `type` first, then the nested abs_object, then an attribute.
+    ctype = c.get("type")
+    if not ctype and isinstance(c.get("abs_object"), dict):
+        ctype = c["abs_object"].get("type")
+    if not ctype:
+        ctype = getattr(chat, "type", None)
+    ctype = str(ctype or "").strip().lower()
     # `access` is a GROUP/CHANNEL permission list. A private (user) chat carries
     # its own unrelated access entries (Pin / Edit / Delete...), and real PV
     # chats do NOT list "SendMessages" at all. Treating that absence as "we

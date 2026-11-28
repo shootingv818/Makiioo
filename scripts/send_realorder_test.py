@@ -263,6 +263,76 @@ def test_chat_scan_follows_every_page():
     eq(stats["twoway"], 1, "the page-2 chat is counted as two-way")
 
 
+# --------------------------------------------------------------------------- #
+# REGRESSION: field-extraction parity with the ORIGINAL pinned helpers in
+# rubika_client.py. send_order.py reimplemented them more narrowly, and every
+# narrowing loses data silently rather than raising.
+# --------------------------------------------------------------------------- #
+def test_bare_last_online_is_a_real_timestamp():
+    """Rubika can return a contact with last_online and NO online_time dict.
+    The original layer read last_online as the primary field. Treating it as
+    inexact dumped the contact in COLD, so someone seen a minute ago was sent
+    after someone seen a day ago."""
+    n = _now()
+    fresh = {"user_guid": "bare_fresh", "first_name": "f", "last_online": n - 60}
+    stale = {"user_guid": "has_ot", "first_name": "s",
+             "online_time": {"type": "exact", "exact_time": n - 90000}}
+    keep, _ = so.build([fresh, stale], [])
+    order = [r["guid"] for r in keep]
+    eq(order[0], "bare_fresh",
+       "a bare last_online 60s ago outranks an online_time from 25h ago")
+    p = so.presence_of(fresh)
+    ok(p["exact"] is True, "a bare last_online is treated as a REAL timestamp")
+    ok(so.presence_tier(p) != "COLD", "a bare last_online is not COLD")
+    ok(so.is_recent(p) is True, "a bare last_online from today counts as recent")
+
+
+def test_guid_shapes_all_resolve():
+    """A guid under `guid`, as an attribute, or nested in `user` must resolve.
+    An unresolved chat guid makes its contact look one-way."""
+    eq(so._guid_of({"guid": "g1"}), "g1", "dict `guid` key resolves")
+    eq(so._guid_of({"object_guid": "g2"}), "g2", "dict `object_guid` resolves")
+    eq(so._guid_of({"user_guid": "g3"}), "g3", "dict `user_guid` resolves")
+    eq(so._guid_of({"user": {"user_guid": "g4"}}), "g4",
+       "guid nested in a `user` sub-dict resolves")
+
+    class O:
+        object_guid = "g5"
+    eq(so._guid_of(O()), "g5", "guid as an ATTRIBUTE resolves")
+    eq(so._guid_of(None), "", "None is safe")
+
+
+def test_chat_with_guid_key_is_two_way():
+    """End-to-end: a chat whose guid arrives under `guid` must still mark its
+    contact two-way."""
+    users = _mk_users([("gk", 5000), ("stranger", 10)])
+    ch = _mk_real_chat("placeholder", they_wrote=True, age=5000)
+    ch.pop("object_guid")
+    ch["guid"] = "gk"
+    keep, stats = so.build(users, [ch])
+    order = [r["guid"] for r in keep]
+    eq(order[0], "gk", f"chat found via `guid` -> two-way, sent first ({order})")
+    eq(stats["twoway"], 1, "counted as two-way")
+
+
+def test_chat_type_precedence_matches_original():
+    """`type` wins over abs_object, like the original _type_of."""
+    s = so.chat_signals({"object_guid": "x", "type": "User",
+                         "abs_object": {"type": "Group"}})
+    eq(s["type"], "user", "the chat's own `type` takes precedence")
+    s2 = so.chat_signals({"object_guid": "y", "abs_object": {"type": "User"}})
+    eq(s2["type"], "user", "abs_object.type is the fallback")
+
+
+def test_wrapper_dict_does_not_blank_a_record():
+    """_d() must not latch onto a response object's __dict__ wrapper."""
+    class Wrapped:
+        def __init__(self):
+            self.original_update = {"user_guid": "real", "first_name": "R"}
+    eq(so._guid_of(Wrapped()), "real", "payload read through original_update")
+    eq(so._name_of(Wrapped()), "R", "name read through original_update")
+
+
 def main():
     if "--selftest" not in sys.argv:
         print("usage: send_realorder_test.py --selftest")
@@ -273,7 +343,12 @@ def main():
                test_pv_access_list_does_not_drop_two_way,
                test_ask_spam_and_blocked_are_not_dropped,
                test_deleted_and_suspended_still_dropped,
-               test_chat_scan_follows_every_page):
+               test_chat_scan_follows_every_page,
+               test_bare_last_online_is_a_real_timestamp,
+               test_guid_shapes_all_resolve,
+               test_chat_with_guid_key_is_two_way,
+               test_chat_type_precedence_matches_original,
+               test_wrapper_dict_does_not_blank_a_record):
         try:
             fn()
         except Exception as e:  # noqa: BLE001
