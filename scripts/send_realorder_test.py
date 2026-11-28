@@ -143,13 +143,137 @@ def test_all_strangers_still_send_in_presence_order():
     eq(order[0], "s2", "most recently seen stranger first")
 
 
+# --------------------------------------------------------------------------- #
+# REGRESSION: the production bug the tests above could not see.
+#
+# Every chat built by _mk_chat() omits `access`, so `can_send` fell into its
+# "no access list -> assume True" branch and nothing was ever excluded. REAL
+# Rubika PV chats DO carry an access list, and it does not contain
+# "SendMessages" (that is a group/channel permission). The old code read that
+# absence as "we cannot message them" and dropped the contact — so roughly
+# every two-way PV vanished from the send list on the server while the suite
+# stayed green.
+# --------------------------------------------------------------------------- #
+# Observed shape of a real private chat's access list (no "SendMessages").
+_PV_ACCESS = ["Pin", "Edit", "DeleteGlobalAllMessages", "ViewMembers"]
+
+
+def _mk_real_chat(guid, *, they_wrote=False, age=100, **extra):
+    ch = _mk_chat(guid, they_wrote=they_wrote, we_wrote=not they_wrote, age=age)
+    ch["access"] = list(_PV_ACCESS)
+    ch.update(extra)
+    return ch
+
+
+def test_pv_access_list_does_not_drop_two_way():
+    users = _mk_users([("chat_a", 400), ("chat_b", 800), ("stranger", 10)])
+    chats = [_mk_real_chat("chat_a", they_wrote=True, age=400),
+             _mk_real_chat("chat_b", age=800)]
+    keep, stats = so.build(users, chats)
+    order = [r["guid"] for r in keep]
+    ok("chat_a" in order and "chat_b" in order,
+       f"two-way PV contacts survive a real access list (order={order})")
+    eq(stats["excluded"], 0, "a PV access list excludes nobody")
+    eq(order[:2], ["chat_a", "chat_b"],
+       "both two-way contacts are still sent BEFORE the recent stranger")
+    eq(stats["twoway"], 2, "stats report 2 two-way contacts")
+    eq(stats["oneway"], 1, "stats report 1 one-way contact")
+
+
+def test_ask_spam_and_blocked_are_not_dropped():
+    """show_ask_spam / is_blocked are reported, never removed — the original
+    project ordering dropped nobody."""
+    users = _mk_users([("spammy", 200), ("blocked", 300), ("plain", 400)])
+    chats = [_mk_real_chat("spammy", they_wrote=True, age=200,
+                           show_ask_spam=True),
+             _mk_real_chat("blocked", they_wrote=True, age=300,
+                           is_blocked=True),
+             _mk_real_chat("plain", they_wrote=True, age=400)]
+    keep, stats = so.build(users, chats)
+    order = [r["guid"] for r in keep]
+    eq(len(order), 3, "nobody is dropped for a soft risk flag")
+    eq(stats["excluded"], 0, "soft flags do not count as exclusions")
+    eq(stats["risk_ask_spam"], 1, "ask-spam is still REPORTED")
+    eq(stats["risk_blocked"], 1, "blocked is still REPORTED")
+
+
+def test_deleted_and_suspended_still_dropped():
+    """The two verified hard drops must keep working."""
+    n = _now()
+    users = _mk_users([("good", 100)])
+    users.append({"user_guid": "gone", "first_name": "gone", "is_deleted": True,
+                  "online_time": {"type": "exact", "exact_time": n - 10}})
+    users.append({"user_guid": "susp", "first_name": "susp",
+                  "warning_info": {"warning_id": "BlockUser"},
+                  "online_time": {"type": "exact", "exact_time": n - 10}})
+    keep, stats = so.build(users, [])
+    order = [r["guid"] for r in keep]
+    eq(order, ["good"], "deleted + suspended are still excluded")
+    eq(stats["excluded"], 2, "both hard drops are counted")
+
+
+# --------------------------------------------------------------------------- #
+# REGRESSION: chat-scan completeness. rubpy hands back a RESPONSE OBJECT; the
+# cursor used to be read from a wrapper dict only, which returned None and
+# ended pagination after page one. Older chats were then misread as "no chat".
+# --------------------------------------------------------------------------- #
+class _Resp:
+    """Mimics a rubpy response object: payload reachable as ATTRIBUTES, and a
+    __dict__ that is a wrapper (what _d() would latch onto)."""
+
+    def __init__(self, key, items, next_id=None):
+        self.original_update = {"wrapper": True}   # NOT the payload
+        setattr(self, key, items)
+        self.next_start_id = next_id
+
+
+def _paged_client(users_pages, chats_pages):
+    class C:
+        def __init__(self):
+            self.contact_calls = 0
+            self.chat_calls = 0
+
+        async def get_contacts(self, start=None):
+            p = users_pages[self.contact_calls]
+            self.contact_calls += 1
+            nxt = "c%d" % self.contact_calls if self.contact_calls < len(users_pages) else None
+            return _Resp("users", p, nxt)
+
+        async def get_chats(self, start=None):
+            p = chats_pages[self.chat_calls]
+            self.chat_calls += 1
+            nxt = "h%d" % self.chat_calls if self.chat_calls < len(chats_pages) else None
+            return _Resp("chats", p, nxt)
+    return C()
+
+
+def test_chat_scan_follows_every_page():
+    import asyncio
+    users = _mk_users([("new_stranger", 5), ("old_chat", 9000)])
+    # the chat for old_chat lives on page TWO
+    pages = [[_mk_real_chat("someone_else", they_wrote=True, age=50)],
+             [_mk_real_chat("old_chat", they_wrote=True, age=9000)]]
+    client = _paged_client([users], pages)
+    ordered, stats = asyncio.get_event_loop_policy().new_event_loop().run_until_complete(
+        so.ordered_recipients(client))
+    order = [r["guid"] for r in ordered]
+    eq(client.chat_calls, 2, "pagination followed the cursor to page 2")
+    eq(order[0], "old_chat",
+       f"a chat found on page 2 is still two-way and sent first (order={order})")
+    eq(stats["twoway"], 1, "the page-2 chat is counted as two-way")
+
+
 def main():
     if "--selftest" not in sys.argv:
         print("usage: send_realorder_test.py --selftest")
         return 0
     for fn in (test_two_way_before_strangers, test_we_messaged_counts_as_two_way,
                test_two_way_sorted_by_recent_seen, test_record_carries_has_chat,
-               test_all_strangers_still_send_in_presence_order):
+               test_all_strangers_still_send_in_presence_order,
+               test_pv_access_list_does_not_drop_two_way,
+               test_ask_spam_and_blocked_are_not_dropped,
+               test_deleted_and_suspended_still_dropped,
+               test_chat_scan_follows_every_page):
         try:
             fn()
         except Exception as e:  # noqa: BLE001

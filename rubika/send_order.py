@@ -132,6 +132,36 @@ def _d(obj):
     return {}
 
 
+def _field(obj, *names):
+    """ATTRIBUTE-first then dict lookup — the same contract as the original
+    rubika_client._get().
+
+    Why this matters (this was a real, silent data-loss bug): `_fetch` used to
+    read the pagination cursor with `_d(res).get("next_start_id")` only. rubpy
+    returns a RESPONSE OBJECT, and when `_d()` picks a wrapper dict (e.g. the
+    object's `__dict__`, which holds `original_update` rather than the payload
+    itself) that lookup returns None. The item list survived because it had an
+    `getattr(res, "chats")` fallback, but the cursor did NOT — so pagination
+    stopped after page ONE. Only the most recent page of chats was ever seen,
+    every older chat contact was classified as "no chat" (one-way), and those
+    two-way contacts lost their place at the front of the send list.
+    """
+    for n in names:
+        v = getattr(obj, n, None)
+        if v not in (None, ""):
+            return v
+        if isinstance(obj, dict):
+            v = obj.get(n)
+            if v not in (None, ""):
+                return v
+        d = _d(obj)
+        if d is not obj:
+            v = d.get(n)
+            if v not in (None, ""):
+                return v
+    return None
+
+
 def _name_of(u) -> str:
     d = _d(u)
     return (str(d.get("first_name") or "") + " "
@@ -255,15 +285,26 @@ def chat_signals(chat) -> dict:
     except (TypeError, ValueError):
         unseen = 0
     peer = str(c.get("last_seen_peer_mid") or "0").strip()
+    ctype = str((c.get("abs_object") or {}).get("type")
+                or c.get("type") or "").strip().lower()
+    # `access` is a GROUP/CHANNEL permission list. A private (user) chat carries
+    # its own unrelated access entries (Pin / Edit / Delete...), and real PV
+    # chats do NOT list "SendMessages" at all. Treating that absence as "we
+    # cannot message them" deleted every two-way contact from the send list:
+    # the old unit tests never set `access`, so the bug only showed in
+    # production. Only judge send permission for group-like chats.
+    if ctype in ("group", "channel"):
+        can_send = ("SendMessages" in access) if access else True
+    else:
+        can_send = True
     return {
         "guid": _guid_of(c),
-        "type": str((c.get("abs_object") or {}).get("type")
-                    or c.get("type") or "").strip().lower(),
+        "type": ctype,
         "peer_read_us": peer not in ("", "0"),
         "they_wrote": (lm.get("is_mine") is False) or unseen > 0,
         "ask_spam": c.get("show_ask_spam") is True,
         "blocked": c.get("is_blocked") is True,
-        "can_send": ("SendMessages" in access) if access else True,
+        "can_send": can_send,
         "chat_time": c.get("time") or 0,
     }
 
@@ -282,17 +323,22 @@ def classify(user, sig: dict | None) -> dict:
     u = _d(user)
     pres = presence_of(user)
     sig = sig or {}
+    # HARD drops only: an account that physically cannot receive a message.
+    # Both were verified on live data (is_deleted, and warning_info carrying a
+    # BlockUser / "تعلیق" notice).
+    #
+    # Everything else is a SOFT signal from here on. The original project
+    # ordering (rubika_client.get_ordered_recipients) dropped NOBODY, and the
+    # speculative drops added later ("no send access" from a misread `access`
+    # list, "spam risk" from show_ask_spam) silently removed real two-way
+    # contacts from the send list. A send to a contact who truly cannot be
+    # reached just fails and is logged — which is what the original did — and
+    # that is far cheaper than never messaging half the owner's chat list.
     excluded = ""
     if u.get("is_deleted") is True:
         excluded = "deleted"
     elif is_suspended(u):
         excluded = "suspended"
-    elif sig.get("blocked"):
-        excluded = "blocked us"
-    elif sig.get("can_send") is False:
-        excluded = "no send access"
-    elif sig.get("ask_spam"):
-        excluded = "spam risk"
     has_chat = bool(sig)
     mutual = bool(has_chat and (sig.get("they_wrote") or sig.get("peer_read_us")))
     tier = presence_tier(pres)
@@ -312,6 +358,11 @@ def classify(user, sig: dict | None) -> dict:
         # have a chat with them". The two-phase send needs exactly this
         # distinction: one-way = no chat, two-way = a chat exists.
         "has_chat": has_chat,
+        # SOFT risk flags: reported in stats so the owner can see them on the
+        # card, but they never remove a recipient from the send list.
+        "risk_blocked": bool(sig.get("blocked")),
+        "risk_ask_spam": bool(sig.get("ask_spam")),
+        "risk_no_access": sig.get("can_send") is False,
         "exact": pres["exact"],
         "ts": pres["ts"],
         "bucket": pres["bucket"],
@@ -378,6 +429,14 @@ def build(users, chats, strategy: str | None = None, groups: int = 0):
         "cold": tiers.get("COLD", 0),
         "mutual": sum(1 for r in keep if r["mutual"]),
         "tiers": tiers,
+        # two-way / one-way split actually used for the send order, so the
+        # owner can verify on the card that the scan saw their whole chat list.
+        "twoway": sum(1 for r in keep if r["has_chat"]),
+        "oneway": sum(1 for r in keep if not r["has_chat"]),
+        # soft flags: KEPT in the list, only reported.
+        "risk_blocked": sum(1 for r in keep if r.get("risk_blocked")),
+        "risk_ask_spam": sum(1 for r in keep if r.get("risk_ask_spam")),
+        "risk_no_access": sum(1 for r in keep if r.get("risk_no_access")),
     }
     return keep, stats
 
@@ -394,10 +453,10 @@ async def _fetch(client, what: str):
     fn = client.get_contacts if what == "contacts" else client.get_chats
     for _ in range(PAGE_CAP):
         res = await (fn(start) if start else fn())
-        d = _d(res) or {}
-        items = d.get(key)
-        if items is None:
-            items = getattr(res, key, None) or []
+        # ATTRIBUTE-first for BOTH the items and the cursor. Reading the cursor
+        # from a wrapper dict used to return None and silently end pagination
+        # after the first page — see _field().
+        items = _field(res, key) or []
         for it in items:
             g = _guid_of(it)
             if g and g in seen:
@@ -405,7 +464,7 @@ async def _fetch(client, what: str):
             if g:
                 seen.add(g)
             out.append(_d(it))
-        start = d.get("next_start_id") or d.get("next_start_index")
+        start = _field(res, "next_start_id", "next_start_index")
         if not start or not items:
             break
     return out
@@ -485,6 +544,12 @@ def summary_rows(stats: dict) -> list:
         extra = stats.get("excluded") or 0
         rows.append(f"• Sendable      : {stats['sendable']}"
                     + (f"   (-{extra} dead/suspended)" if extra else ""))
+    # The send order is two-way first, then one-way: show BOTH halves so an
+    # incomplete chat scan is visible on the card instead of silently
+    # demoting chat contacts to the back of the list.
+    if stats.get("twoway") is not None:
+        rows.append(f"• Two-way (PV)  : {g('twoway')}   -> sent FIRST")
+        rows.append(f"• One-way       : {g('oneway')}")
     if stats.get("twoway_recent") is not None:
         rows.append(f"• Two-way Fresh : {g('twoway_recent')}")
     rows += [
