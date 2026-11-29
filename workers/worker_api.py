@@ -636,6 +636,7 @@ def _build_app():
         # recipient list (a resume / worker-transfer of the REMAINING list),
         # send EXACTLY that list in the given order. Otherwise build the full
         # ordered list as before.
+        _twoway_n = 0
         if getattr(body, "recipients", None):
             recipients = list(body.recipients)
             # POOL BRAIN (Q1/Q2): order this account's OWN slice by
@@ -653,6 +654,13 @@ def _build_app():
             # last (the original, proven project order). No re-phasing.
             ordered, _stats = await _ordered_for_send(client)
             recipients = [r["guid"] for r in ordered]
+            # Report the size of the two-way block so the master's live card
+            # can draw a correct bar per block. The list is ordered two-way
+            # FIRST, so this count IS the boundary.
+            try:
+                _twoway_n = int(_stats.get("twoway") or 0)
+            except Exception:  # noqa: BLE001
+                _twoway_n = 0
 
         # send method #5 (hidden sender): read the marked post once so each
         # recipient can get a NEW message instead of a forward. Only when the
@@ -690,7 +698,8 @@ def _build_app():
         # return the EXACT ordered guids so the master can mirror the list and
         # compute the remaining slice (guids[ok+fail:]) for a precise resume.
         return {"ok": True, "marker_found": True, "job_id": job_id,
-                "total": len(recipients), "guids": recipients}
+                "total": len(recipients), "guids": recipients,
+                "twoway": _twoway_n}
 
     @app.get("/send/status/{job_id}")
     async def send_status(job_id: str, authorization: str = Header(None)):

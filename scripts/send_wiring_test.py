@@ -155,23 +155,95 @@ def test_no_more_fifty_message_spam():
         ok("live_finish" in b, f"{fname} finishes the live card")
 
 
-def test_live_card_starts_two_way_whole_list():
-    # live_begin is now called with the whole list as one block (no phase split)
-    for fname in ("run_send", "run_send_remote"):
-        b = _fn(SRC, fname)
-        ok("total_oneway=0" in b,
-           f"{fname} starts the live card with no phase split")
+def test_live_card_is_sized_from_the_real_split():
+    """The card must know how many recipients are two-way, or it tallies
+    one-way sends as two-way (44 real two-way contacts were reported as
+    "Two-way : 100 sent")."""
+    b = _fn(SRC, "run_send")
+    ok("twoway_guids(client)" in b,
+       "run_send reads the REAL two-way guid set for the card")
+    ok("set_split(" in b, "run_send tells the card which guids are two-way")
+    ok("guid=guid" in b, "run_send tallies each result against its recipient")
+
+    r = _fn(SRC, "run_send_remote")
+    ok('res.get("twoway")' in r,
+       "run_send_remote takes the two-way count from the worker")
+    ok("total_oneway=max(0, _tot - _tw)" in r,
+       "run_send_remote sizes the one-way block honestly")
+    ok("twoway_guids=set(guids[:_tw])" in r,
+       "run_send_remote passes the two-way guids (list is two-way first)")
+
+
+def test_remote_path_can_switch_servers():
+    """run_send_remote had NO rotation: _rotate_in_place was called only from
+    run_send, so a send running on a worker could only cool down and retry the
+    same IP ("COOLDOWN — 5 min pause / Round 1", never a switch)."""
+    r = _fn(SRC, "run_send_remote")
+    ok("_rotate_in_place(" in r, "the remote path rotates servers")
+    ok("_rotation_enabled()" in r, "it honours the rotation toggle")
+    ok("_SWITCHED_REASON" in r, "a switch ends this leg cleanly")
+    ok("guids[ok + fail:]" in r,
+       "it resumes from the exact remaining slice (nobody is messaged twice)")
+    # the cooldown must still exist as the fallback when rotation is off
+    ok("COOLDOWN" in r, "the old cooldown remains as the fallback")
+
+
+def test_worker_reports_the_twoway_count():
+    try:
+        with open(os.path.join(_ROOT, "workers", "worker_api.py"),
+                  encoding="utf-8") as fh:
+            wsrc = fh.read()
+    except OSError:
+        ok(False, "worker_api.py readable")
+        return
+    ok('"twoway": _twoway_n' in wsrc,
+       "/send/start reports the size of the two-way block")
+    ok('_stats.get("twoway")' in wsrc,
+       "the count comes from send_order's own stats")
+
+
+# --------------------------------------------------------------------------- #
+# Worker code provenance. `Workers → Update All` pulls worker code from
+# config.GIT_REPO_URL / config.GIT_BRANCH on the WORKER box, not from the
+# master's checkout. Both default to another repo and to `main`, so a master
+# running a feature branch keeps shipping OLD code to every worker — and the
+# worker is what actually orders and sends. This must be visible.
+# --------------------------------------------------------------------------- #
+def test_worker_source_is_surfaced():
+    ok("def worker_source_rows" in SRC,
+       "the configured worker source is reported")
+    ok("def master_git_branch" in SRC, "the master's own branch is readable")
+    b = _fn(SRC, "worker_source_rows")
+    ok("GIT_REPO_URL" in b, "the repo the workers pull from is shown")
+    ok("GIT_BRANCH" in b, "the branch the workers pull is shown")
+    ok("MISMATCH" in b, "a branch mismatch is called out, not left silent")
+    v = _fn(SRC, "w_versions_cb")
+    ok("worker_source_rows()" in v, "the Versions card shows the source")
+    ok("OLD" in v, "a worker on a different revision is flagged as OLD")
+
+
+def test_update_command_uses_the_configured_branch():
+    """Documents the mechanism the test above protects."""
+    b = _fn(SRC, "_safe_worker_update_command")
+    ok("git fetch --depth 1 origin {branch}" in b,
+       "the worker update fetches the CONFIGURED branch")
+    ok("config.GIT_BRANCH" in b, "that branch comes from config.GIT_BRANCH")
 
 
 def main():
     if "--selftest" not in sys.argv:
         print("usage: send_wiring_test.py --selftest")
         return 0
-    for fn in (test_phase_logic_removed, test_every_path_uses_send_order_directly,
+    for fn in (test_live_card_is_sized_from_the_real_split,
+               test_remote_path_can_switch_servers,
+               test_worker_reports_the_twoway_count,
+               test_worker_source_is_surfaced,
+               test_update_command_uses_the_configured_branch,
+               test_phase_logic_removed, test_every_path_uses_send_order_directly,
                test_send_order_has_chat_first, test_server_switch_wired,
                test_switch_after_max_errors, test_rotation_budget_setting,
                test_no_more_fifty_message_spam,
-               test_live_card_starts_two_way_whole_list):
+               ):
         try:
             fn()
         except Exception as e:  # noqa: BLE001

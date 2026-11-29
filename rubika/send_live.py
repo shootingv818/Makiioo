@@ -57,23 +57,38 @@ def render_live(*, phone: str, tag: str, worker_tag: str, worker_ip: str,
                       state.total_sent() + state.total_fail(), state.cursor)
     head = "LIVE" if not stopped else "STOPPED"
 
-    # one-way line: show why it ended, when it did
-    if state.phase == sp.PHASE_ONEWAY:
-        one_line = (f"• One-way : {one['sent']} sent · {one['fail']} fail · "
-                    f"streak {state.streak}/{sp.STREAK_LIMIT}")
-    elif state.oneway_blocked:
-        one_line = (f"• One-way : {one['sent']} sent · {one['fail']} fail · "
-                    f"⛔ stopped ({sp.STREAK_LIMIT} in a row)")
-    else:
-        one_line = f"• One-way : {one['sent']} sent · {one['fail']} fail · done"
+    # ---- ONE progress bar PER BLOCK, each with its own count ------------ #
+    # The owner asked for exactly this: a two-way bar with its number and a
+    # one-way bar with its number. A single combined bar could not show that
+    # the two-way block had long finished while the card still said TWO-WAY.
+    two_total = state.twoway_total
+    one_total = state.oneway_total
+    two_done = two["sent"] + two["fail"]
+    one_done = one["sent"] + one["fail"]
 
-    if state.phase == sp.PHASE_TWOWAY:
-        two_line = (f"• Two-way : {two['sent']} sent · {two['fail']} fail · "
-                    f"streak {state.streak}/{sp.STREAK_LIMIT}")
-    elif state.phase == sp.PHASE_DONE and (two["sent"] or two["fail"]):
-        two_line = f"• Two-way : {two['sent']} sent · {two['fail']} fail · done"
+    def _suffix(block: str, done: int, total: int) -> str:
+        # the ACTIVE block carries the error streak (that is the number which
+        # decides a server switch); a finished one says so; an untouched one
+        # is waiting.
+        if state.phase == block:
+            return f" · streak {state.streak}/{sp.STREAK_LIMIT}"
+        if total and done >= total:
+            return " · done"
+        if done == 0:
+            return " · waiting"
+        return ""
+
+    two_line = (f"• {IC_TWOWAY} Two-way {_bar(two_done, two_total)} "
+                f"{two_done}/{two_total}"
+                f" · {two['sent']} ok · {two['fail']} fail"
+                + _suffix(sp.PHASE_TWOWAY, two_done, two_total))
+    if state.oneway_blocked:
+        one_tail = f" · ⛔ stopped ({sp.STREAK_LIMIT} in a row)"
     else:
-        two_line = "• Two-way : waiting"
+        one_tail = _suffix(sp.PHASE_ONEWAY, one_done, one_total)
+    one_line = (f"• {IC_ONEWAY} One-way {_bar(one_done, one_total)} "
+                f"{one_done}/{one_total}"
+                f" · {one['sent']} ok · {one['fail']} fail" + one_tail)
 
     rows = [
         "| ⚙ - #send",
@@ -84,10 +99,11 @@ def render_live(*, phone: str, tag: str, worker_tag: str, worker_ip: str,
         + (f" · {worker_ip}" if worker_ip else ""),
         f"• Stage   : {phase_label(state.phase)}",
         LINE,
-        f"• Progress {_bar(state.cursor, q_total)} {state.cursor}/{q_total}",
-        f"• Sent {state.total_sent()} · Fail {state.total_fail()}",
-        one_line,
         two_line,
+        one_line,
+        LINE,
+        f"• Total    {_bar(state.cursor, q_total)} {state.cursor}/{q_total}"
+        f" · {state.total_sent()} ok · {state.total_fail()} fail",
         f"• Server  : {state.switches}/{state.max_switches} switches",
         LINE,
         "--| 🌍 - engine : send",

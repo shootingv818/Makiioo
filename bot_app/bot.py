@@ -2039,6 +2039,16 @@ async def _rotate_in_place(owner_id, account_id, phone, *, remaining, base_ok,
                                 reason="5 consecutive send errors",
                                 resume_at=base_ok)
     if res is True:
+        # Keep the SAME live card across the switch: count it, clear the error
+        # streak and repoint the worker line. Without this the switch counter
+        # stayed at 0/N and the resumed leg posted a second card.
+        try:
+            _acc2 = db.get_account(account_id)
+            _t2, _i2 = _si.srot.current_server(_acc2)
+            _si.live_note_switch(account_id, _t2, _i2)
+            await _si.live_push(_self_mod(), account_id, force=True)
+        except Exception:  # noqa: BLE001
+            pass
         await _do_resume(owner_id, account_id)
         return "switched"
     # auto_rotate already logged WHY (no worker / import failed). Treat "no
@@ -2140,6 +2150,11 @@ async def run_send(owner_id: int, payload: dict):
         await _si.live_push(_self_mod(), account_id, force=True)
     except Exception:  # noqa: BLE001
         pass
+    # The real two-way/one-way split for the card's two bars. Done here (not at
+    # prepare time) so it is correct for a resume and for a run that was moved
+    # to another server mid-way. Chats-only fetch; on any failure the card
+    # simply keeps a single block instead of blocking the send.
+    _twoway_set = None
 
     n = total
     idx = start_idx
@@ -2183,6 +2198,24 @@ async def run_send(owner_id: int, payload: dict):
                 recipients = await send_order.rank_guids(client, recipients)
             except Exception:  # noqa: BLE001
                 pass
+
+        # Size the live card's two blocks from the REAL chat list, then tell the
+        # card which guids are two-way so every result lands in the right bar.
+        try:
+            import send_order as _so
+            import send_integrate as _si
+            _twoway_set = await _so.twoway_guids(client)
+            _tw_n = sum(1 for g in recipients if g in _twoway_set)
+            _st0 = _si.live_state(account_id)
+            if _st0 is not None:
+                _st0.two_way = [0] * _tw_n
+                _st0.one_way = [0] * max(0, len(recipients) - _tw_n)
+                _st0.set_split(_twoway_set)
+                _st0._sync_linear_phase()
+                _si.live_mark(account_id)
+                await _si.live_push(_self_mod(), account_id, force=True)
+        except Exception:  # noqa: BLE001
+            _twoway_set = None
         while True:
             attempt_fail = 0
             hit_max = False
@@ -2237,7 +2270,8 @@ async def run_send(owner_id: int, payload: dict):
                         _st = _si.live_state(account_id)
                         if _st is not None:
                             _st.record_ok(_si._live.get(account_id, {})
-                                          .get("worker_tag", "local"))
+                                          .get("worker_tag", "local"),
+                                          guid=guid)
                         _si.live_mark(account_id)
                         await _si.live_push(_self_mod(), account_id)
                     except Exception:  # noqa: BLE001
@@ -2251,7 +2285,8 @@ async def run_send(owner_id: int, payload: dict):
                         _st = _si.live_state(account_id)
                         if _st is not None:
                             _st.record_fail(_si._live.get(account_id, {})
-                                            .get("worker_tag", "local"))
+                                            .get("worker_tag", "local"),
+                                            guid=guid)
                         _si.live_mark(account_id)
                         await _si.live_push(_self_mod(), account_id)
                         await _si.note_auth_error(
@@ -3177,6 +3212,45 @@ def master_code_version() -> str:
         return "—"
 
 
+def master_git_branch() -> str:
+    """The branch the MASTER is actually running."""
+    import subprocess
+    try:
+        out = subprocess.run(
+            ["git", "rev-parse", "--abbrev-ref", "HEAD"],
+            cwd=os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+            capture_output=True, text=True, timeout=10)
+        return (out.stdout or "").strip() or "—"
+    except Exception:  # noqa: BLE001
+        return "—"
+
+
+def worker_source_rows() -> list:
+    """Where `Workers → Update All` pulls worker code FROM, and whether that
+    matches the master.
+
+    A worker update runs `git fetch origin $GIT_BRANCH` against
+    `$GIT_REPO_URL` on the worker box — NOT the master's own checkout. Both
+    default to a different repository and to `main`, so a master running a
+    feature branch silently keeps shipping OLD code to every worker: the panel
+    shows the new behaviour while the machines that actually send keep the old
+    logic. That is invisible without this check."""
+    rows = []
+    cfg_repo = str(getattr(config, "GIT_REPO_URL", "") or "—")
+    cfg_branch = str(getattr(config, "GIT_BRANCH", "") or "—")
+    here = master_git_branch()
+    rows.append(f"• Worker source : {cfg_repo}")
+    rows.append(f"• Worker branch : {cfg_branch}")
+    rows.append(f"• Master branch : {here}")
+    if here not in ("—", "") and cfg_branch != here:
+        rows += [
+            "⚠️ MISMATCH — workers will NOT get the master's code.",
+            f"   Set GIT_BRANCH={here} in the master .env,",
+            "   then restart the panel and run Update All.",
+        ]
+    return rows
+
+
 def _worker_updates_busy() -> bool:
     task = _worker_update_task
     if ((task and not task.done()) or _worker_updating_ids or
@@ -3472,7 +3546,9 @@ async def w_versions_cb(event):
     if not is_owner(event):
         return
     await event.answer("Fetching versions ...")
-    rows = [f"🏠 MASTER : {master_code_version()}", LINE]
+    _master_ver = master_code_version()
+    rows = [f"🏠 MASTER : {_master_ver}", LINE]
+    _stale = []
     for w in db.list_workers():
         if w["is_master"]:
             continue
@@ -3482,7 +3558,23 @@ async def w_versions_cb(event):
             ver = str(res.get("version") or "—")
         except Exception as e:  # noqa: BLE001
             ver = f"error: {repr(e)[:40]}"
-        rows.append(f"🖥 {w['tag']} · {w['ip']} : {ver}")
+        # A worker whose revision differs from the master is running OLD logic:
+        # it does its OWN recipient ordering and sending, so stale code there
+        # silently undoes every fix made on the master.
+        mark = ""
+        if ver not in ("—", "") and not ver.startswith("error"):
+            if ver == _master_ver:
+                mark = "  ✅"
+            else:
+                mark = "  ⚠️ OLD"
+                _stale.append(w.get("tag", "?"))
+        rows.append(f"🖥 {w['tag']} · {w['ip']} : {ver}{mark}")
+    if _stale:
+        rows += [LINE,
+                 f"⚠️ OLD code on: {', '.join(_stale)}",
+                 "   These workers order and send with their OWN copy of the",
+                 "   code, so they keep the old behaviour until updated."]
+    rows += [LINE] + worker_source_rows()
     await safe_edit(event, card("🧾 CODE VERSIONS", rows + [LINE, f"🕒 {now()}"]),
                     buttons=[[Button.inline("🔙 Workers", b"workers")]])
 
@@ -4017,10 +4109,21 @@ async def run_send_remote(owner_id: int, payload: dict):
             try:
                 import send_integrate as _si
                 _tot = int(res.get("total") or total or len(guids))
-                _si.live_begin(account_id, phone, total_oneway=0,
-                               total_twoway=_tot,
+                # The worker reports the size of its two-way block (the list is
+                # ordered two-way first, so that count IS the boundary). An
+                # older worker omits it -> fall back to "all one block" rather
+                # than mislabelling every one-way send as two-way.
+                try:
+                    _tw = int(res.get("twoway") or 0)
+                except Exception:  # noqa: BLE001
+                    _tw = 0
+                _tw = max(0, min(_tw, _tot))
+                _si.live_begin(account_id, phone,
+                               total_oneway=max(0, _tot - _tw),
+                               total_twoway=_tw,
                                worker_tag=w.get("tag") or "",
-                               worker_ip=w.get("ip") or "")
+                               worker_ip=w.get("ip") or "",
+                               twoway_guids=set(guids[:_tw]) if _tw else None)
                 await _si.live_push(_self_mod(), account_id, force=True)
             except Exception:  # noqa: BLE001
                 pass
@@ -4071,6 +4174,47 @@ async def run_send_remote(owner_id: int, payload: dict):
                 rc = stt.get("retry_count", 0)
                 if rc > prev_retry:
                     prev_retry = rc
+                    # ---- SERVER SWITCH on the REMOTE path -------------------
+                    # The worker opens a cooldown round ONLY after max_errors
+                    # CONSECUTIVE failures — the very trigger the local path
+                    # rotates on. This path never had the switch wired in
+                    # (_rotate_in_place was called from run_send only), so a
+                    # send running on a worker could only ever cool down and
+                    # retry the SAME IP: "🚨 COOLDOWN — 5 min pause / 🔁 Round 1"
+                    # with no switch, which is exactly what the owner saw.
+                    _switched = False
+                    if _rotation_enabled() and guids:
+                        # stop the job first, then re-read the final counters so
+                        # the remaining slice cannot include a recipient the
+                        # worker sent while we were stopping it.
+                        try:
+                            await worker.api_call(
+                                w, "POST", f"/send/stop/{job_id}")
+                        except Exception:  # noqa: BLE001
+                            pass
+                        try:
+                            _f = await worker.api_call(
+                                w, "GET", f"/send/status/{job_id}")
+                            ok = int(_f.get("ok", ok) or 0)
+                            fail = int(_f.get("fail", fail) or 0)
+                        except Exception:  # noqa: BLE001
+                            pass
+                        _rest = guids[ok + fail:]
+                        if _rest:
+                            moved = await _rotate_in_place(
+                                owner_id, account_id, phone, remaining=_rest,
+                                base_ok=ok, mode=mode, text=send_body,
+                                text2=db.get_rb_text2(), tag="")
+                            if moved == "switched":
+                                reason = _SWITCHED_REASON
+                                _switched = True
+                            elif moved == "exhausted":
+                                reason = (f"Gave up after {_rotation_max()} "
+                                          "server switches")
+                                _switched = True
+                    if _switched:
+                        break
+                    # rotation off / no server left -> the old cooldown stands
                     remaining = max(0, total - ok - fail)
                     await log(card("🚨 COOLDOWN — 5 min pause", [
                         f"✅ {ok}",

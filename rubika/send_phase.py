@@ -77,12 +77,29 @@ class PhaseState:
     next_action()."""
 
     def __init__(self, one_way: list, two_way: list,
-                 max_switches: int = DEFAULT_MAX_SWITCHES):
+                 max_switches: int = DEFAULT_MAX_SWITCHES,
+                 linear: bool = False):
         self.one_way = list(one_way or [])
         self.two_way = list(two_way or [])
         self.max_switches = max(0, int(max_switches))
-        self.phase = PHASE_ONEWAY if self.one_way else (
-            PHASE_TWOWAY if self.two_way else PHASE_DONE)
+        # LINEAR mode (what the send engine actually does now): there is ONE
+        # queue in the real send order — every two-way contact first, then every
+        # one-way one — and no phase machine. The phase is then just a LABEL
+        # derived from how far the cursor has travelled, which is what the live
+        # card needs: it used to be handed total_oneway=0 / total_twoway=<all>,
+        # so every one-way send was tallied as two-way and the Stage line stayed
+        # on TWO-WAY for the whole run (44 real two-way contacts reported as
+        # "Two-way : 100 sent").
+        self.linear = bool(linear)
+        # guid -> bucket, when the caller knows it. Exact, and unlike a cursor
+        # it survives a resume or a server switch mid-run.
+        self.twoway_set = None
+        if self.linear:
+            self.phase = PHASE_TWOWAY if self.two_way else (
+                PHASE_ONEWAY if self.one_way else PHASE_DONE)
+        else:
+            self.phase = PHASE_ONEWAY if self.one_way else (
+                PHASE_TWOWAY if self.two_way else PHASE_DONE)
         self.cursor = 0                 # index inside the CURRENT phase list
         self.streak = 0                 # consecutive failures in this phase
         self.switches = 0               # server switches used
@@ -94,8 +111,46 @@ class PhaseState:
         self.per_worker = {}
         self.oneway_blocked = False     # phase 1 ended on the 5-error rule
 
+    # ---- the two blocks, for the live card's two progress bars ---------- #
+    @property
+    def twoway_total(self) -> int:
+        return len(self.two_way)
+
+    @property
+    def oneway_total(self) -> int:
+        return len(self.one_way)
+
+    def set_split(self, twoway_guids) -> None:
+        """Teach the state WHICH guids are two-way, so every result is tallied
+        in the right bucket no matter where the cursor is. Exact across a
+        resume (cursor restarts) and across a server switch (the run continues
+        on a different worker)."""
+        self.twoway_set = set(twoway_guids or ())
+
+    def bucket_of(self, guid=None, index=None) -> str:
+        """Which block a recipient belongs to. By guid when we know the split,
+        otherwise by position — the list is ordered two-way first, so anything
+        before `twoway_total` is two-way."""
+        if self.twoway_set is not None and guid is not None:
+            return PHASE_TWOWAY if guid in self.twoway_set else PHASE_ONEWAY
+        i = self.cursor if index is None else int(index)
+        return PHASE_TWOWAY if i < len(self.two_way) else PHASE_ONEWAY
+
+    def _sync_linear_phase(self) -> None:
+        """In linear mode the Stage line is a LABEL, so recompute it from the
+        cursor. Without this it froze on its initial value for the whole run."""
+        if not self.linear:
+            return
+        if self.remaining() <= 0:
+            self.phase = PHASE_DONE
+        else:
+            self.phase = self.bucket_of()
+
     # ---- current queue -------------------------------------------------- #
     def queue(self) -> list:
+        if self.linear:
+            # ONE queue in real send order: two-way block, then one-way block.
+            return self.two_way + self.one_way
         if self.phase == PHASE_ONEWAY:
             return self.one_way
         if self.phase == PHASE_TWOWAY:
@@ -121,6 +176,16 @@ class PhaseState:
                                        {"sent": 0, "fail": 0})
         w["sent" if ok else "fail"] += 1
 
+    def _bucket_for(self, guid=None) -> str:
+        """Bucket for ONE result. Linear mode (or a known guid split) decides
+        by who the recipient actually is; otherwise the old phase-machine
+        behaviour is kept untouched."""
+        if self.twoway_set is not None and guid is not None:
+            return self.bucket_of(guid=guid)
+        if self.linear:
+            return self.bucket_of()
+        return self._bucket()
+
     def _bucket(self) -> str:
         """Which phase a result belongs to. A result recorded while the state
         says DONE must NEVER vanish (that silently showed 'Sent 0' for a run
@@ -130,22 +195,25 @@ class PhaseState:
             return self.phase
         return PHASE_TWOWAY if (self.two_way or self.oneway_blocked) else PHASE_ONEWAY
 
-    def record_ok(self, worker_tag: str = "local"):
-        self.stats[self._bucket()]["sent"] += 1
+    def record_ok(self, worker_tag: str = "local", guid=None):
+        self.stats[self._bucket_for(guid)]["sent"] += 1
         self._tally(worker_tag, True)
         self.streak = 0                 # a success breaks the streak
         self.cursor += 1
+        self._sync_linear_phase()
 
-    def record_fail(self, worker_tag: str = "local"):
-        self.stats[self._bucket()]["fail"] += 1
+    def record_fail(self, worker_tag: str = "local", guid=None):
+        self.stats[self._bucket_for(guid)]["fail"] += 1
         self._tally(worker_tag, False)
         self.streak += 1
         self.cursor += 1
+        self._sync_linear_phase()
 
     def record_skip(self):
         """Recipient skipped without an attempt (e.g. already sent) — moves the
         cursor but touches neither counters nor the streak."""
         self.cursor += 1
+        self._sync_linear_phase()
 
     # ---- the decision --------------------------------------------------- #
     def next_action(self) -> str:

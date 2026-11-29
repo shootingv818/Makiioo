@@ -176,11 +176,42 @@ async def report_switch_result(bot, account_id: int, phone: str, *,
 # --------------------------------------------------------------------------- #
 def live_begin(account_id: int, phone: str, *, total_oneway: int,
                total_twoway: int, worker_tag: str, worker_ip: str,
-               tag: str = "") -> None:
+               tag: str = "", twoway_guids=None) -> None:
     aid = int(account_id)
+    # LINEAR: the engine sends ONE list, two-way block first. The card only
+    # labels and counts it, so the two blocks must be sized honestly here —
+    # passing total_oneway=0 is what made every one-way send show up as
+    # two-way and pinned the Stage line to TWO-WAY.
     state = sp.PhaseState([0] * max(0, int(total_oneway)),
                           [0] * max(0, int(total_twoway)),
-                          max_switches=budget())
+                          max_switches=budget(), linear=True)
+    if twoway_guids:
+        state.set_split(twoway_guids)
+
+    # CONTINUATION (resume / server switch): a card that is still open means
+    # the previous leg never finished — live_finish() pops the entry at the end
+    # of every run. Reuse that SAME message and keep the counters already
+    # shown. Replacing it is what made a switch look like the card had frozen:
+    # msg_id went back to None, so a brand-new card was posted and the old one
+    # was abandoned mid-run.
+    prev = _live.get(aid)
+    if prev is not None and prev.get("msg_id") is not None:
+        old = prev["state"]
+        state.stats = old.stats
+        state.per_worker = old.per_worker
+        state.switches = old.switches
+        state.oneway_blocked = old.oneway_blocked
+        state.cursor = old.total_sent() + old.total_fail()
+        if state.twoway_set is None:
+            state.twoway_set = old.twoway_set
+        if not state.two_way and old.two_way:
+            state.two_way = old.two_way
+            state.one_way = old.one_way
+        state._sync_linear_phase()
+        prev.update({"state": state, "worker_tag": worker_tag,
+                     "worker_ip": worker_ip, "dirty": True})
+        return
+
     _live[aid] = {"msg_id": None, "started": time.time(), "state": state,
                   "phone": phone, "tag": tag, "worker_tag": worker_tag,
                   "worker_ip": worker_ip, "last_edit": 0.0, "dirty": True}
@@ -199,6 +230,28 @@ def live_set_server(account_id: int, worker_tag: str, worker_ip: str) -> None:
         rec["dirty"] = True
 
 
+def live_alive(account_id: int) -> bool:
+    """Is the live card still open for this account? A server switch tears the
+    send loop down and resumes it, and the resumed leg used to call live_begin
+    again (or not at all), which is why the card looked frozen after a switch."""
+    return int(account_id) in _live
+
+
+def live_note_switch(account_id: int, worker_tag: str, worker_ip: str) -> None:
+    """Keep the SAME card across a server switch: count the switch, clear the
+    error streak and repoint the worker line, without resetting any counter."""
+    rec = _live.get(int(account_id))
+    if not rec:
+        return
+    try:
+        rec["state"].note_switch()
+    except Exception:  # noqa: BLE001
+        pass
+    rec["worker_tag"] = worker_tag or rec.get("worker_tag") or "local"
+    rec["worker_ip"] = worker_ip or ""
+    rec["dirty"] = True
+
+
 def live_sync_remote(account_id: int, *, worker_tag: str,
                      oneway_ok=None, oneway_fail=None,
                      twoway_ok=None, twoway_fail=None,
@@ -213,22 +266,39 @@ def live_sync_remote(account_id: int, *, worker_tag: str,
     if not rec:
         return
     st = rec["state"]
-    if phase in (sp.PHASE_ONEWAY, sp.PHASE_TWOWAY):
+    # In linear mode the Stage is derived from the cursor below, so a remote
+    # `phase` field is ignored: an old worker still reporting the retired
+    # phase machine must not drag the card back to the wrong block.
+    if not st.linear and phase in (sp.PHASE_ONEWAY, sp.PHASE_TWOWAY):
         if phase == sp.PHASE_TWOWAY and st.phase == sp.PHASE_ONEWAY:
             st.oneway_blocked = True
         st.phase = phase
     if oneway_ok is None and twoway_ok is None:
-        # old worker: no phase breakdown -> put everything in the phase we
-        # believe we are in, so nothing is lost.
-        bucket = st.phase if st.phase in st.stats else sp.PHASE_TWOWAY
-        st.stats[bucket]["sent"] = int(total_ok or 0)
-        st.stats[bucket]["fail"] = int(total_fail or 0)
+        # The worker sends ONE list, two-way block first, and reports only
+        # cumulative ok/fail. So split those totals at the known boundary
+        # instead of dumping everything into one bucket (which is what made the
+        # card claim "Two-way : 100 sent" for an account with 44 two-way
+        # contacts). Successes and failures are spread in the same proportion
+        # across the boundary, which is exact for the finished block.
+        done = int(total_ok or 0) + int(total_fail or 0)
+        n_two = min(done, st.twoway_total)
+        n_one = max(0, done - st.twoway_total)
+        for bucket, n_block in ((sp.PHASE_TWOWAY, n_two), (sp.PHASE_ONEWAY, n_one)):
+            if done <= 0:
+                st.stats[bucket]["sent"] = 0
+                st.stats[bucket]["fail"] = 0
+                continue
+            f_block = int(round(int(total_fail or 0) * (n_block / done)))
+            f_block = min(f_block, n_block)
+            st.stats[bucket]["sent"] = n_block - f_block
+            st.stats[bucket]["fail"] = f_block
     else:
         st.stats[sp.PHASE_ONEWAY]["sent"] = int(oneway_ok or 0)
         st.stats[sp.PHASE_ONEWAY]["fail"] = int(oneway_fail or 0)
         st.stats[sp.PHASE_TWOWAY]["sent"] = int(twoway_ok or 0)
         st.stats[sp.PHASE_TWOWAY]["fail"] = int(twoway_fail or 0)
     st.cursor = int(total_ok or 0) + int(total_fail or 0)
+    st._sync_linear_phase()
     tag = worker_tag or "local"
     st.per_worker[tag] = {"sent": int(total_ok or 0), "fail": int(total_fail or 0)}
     rec["worker_tag"] = tag

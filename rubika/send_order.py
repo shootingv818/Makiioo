@@ -549,6 +549,23 @@ async def ordered_recipients(client, strategy: str | None = None):
     return [{"guid": r["guid"], "name": r["name"]} for r in keep], stats
 
 
+async def twoway_guids(client) -> set:
+    """The guids we have a PV chat with — "two-way" by the owner's rule (a chat
+    exists, whoever wrote first).
+
+    Read-only and chats-ONLY (no contacts fetch), so it is cheap enough to call
+    at the start of a send. The live card uses it to tally each result in the
+    right block; a count alone would drift after a resume or a server switch,
+    because the cursor restarts while the recipient list does not.
+    """
+    out = set()
+    for ch in await _fetch(client, "chats"):
+        s = chat_signals(ch)
+        if s["guid"] and s["type"] in ("user", ""):
+            out.add(s["guid"])
+    return out
+
+
 async def presence_rank(client) -> dict:
     """{guid: rank} with lower = send earlier, ranked ONLY by presence
     (online now -> seen today -> hidden Recently -> ...). No chat-first step.
