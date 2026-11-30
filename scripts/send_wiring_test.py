@@ -209,6 +209,37 @@ def test_fresh_miner_sent_recording_is_wired():
     ok("sent_guids" in rb, "remote recording uses the worker's sent_guids")
 
 
+def test_fresh_miner_ui_is_wired():
+    """The engine is useless if no button reaches it. Prove the panel entry
+    replaced the old Add Contacts, both models are present, every callback and
+    text step is registered, and the stop passes the bot module so the send
+    phase halts too."""
+    # the old entry is gone, the new one is in the accounts menu
+    acc = _fn(SRC, "section_accounts_cb")
+    ok('b"fmine"' in acc, "accounts menu offers Fresh Miner")
+    ok('b"contacts"' not in acc,
+       "the old Add Contacts button was removed from the accounts menu")
+    # both models exist
+    for data in ('b"fmine"', 'b"fm_solo"', 'b"fm_fleet"', 'b"fmgo"',
+                 'b"fmmode_marker"', 'b"fmmode_text"'):
+        ok(f"data={data}" in SRC, f"callback {data} is registered")
+    for pat in ('b"fmpick_(', 'b"fmsel_(', 'b"fmstop_('):
+        ok(f"pattern={pat}" in SRC, f"pattern handler {pat} is registered")
+    # the text-input steps are routed by the dispatcher
+    for step in ("await_fm_prefix", "await_fm_quota", "await_fm_text"):
+        ok(SRC.count(step) >= 2, f"dispatcher routes {step}")
+    # launch calls the real engine; stop passes the bot module
+    launch = _fn(SRC, "_fm_launch")
+    ok("fresh_miner" in launch and "start_job" in launch,
+       "_fm_launch starts the real Fresh Miner engine")
+    stop = _fn(SRC, "fm_stop_cb")
+    ok("request_stop" in stop and "bot=" in stop,
+       "stopping passes the bot module so stop_flags halt the send phase too")
+    # one-worker-one-account guard present in the fleet select
+    fsel = _fn(SRC, "fm_sel_cb")
+    ok("session conflict" in fsel, "fleet select enforces one account per worker")
+
+
 def test_worker_reports_the_twoway_count():
     try:
         with open(os.path.join(_ROOT, "workers", "worker_api.py"),
@@ -259,6 +290,7 @@ def main():
                test_remote_path_can_switch_servers,
                test_worker_reports_the_twoway_count,
                test_fresh_miner_sent_recording_is_wired,
+               test_fresh_miner_ui_is_wired,
                test_worker_source_is_surfaced,
                test_update_command_uses_the_configured_branch,
                test_phase_logic_removed, test_every_path_uses_send_order_directly,

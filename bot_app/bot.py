@@ -520,7 +520,7 @@ async def section_accounts_cb(event):
         [Button.inline("➕ Add Account", b"add_account"),
          Button.inline("👤 Accounts", b"accounts")],
         [Button.inline("📌 Content", b"marker"),
-         Button.inline("➕ Add Contacts", b"contacts")],
+         Button.inline("⛏ Fresh Miner", b"fmine")],
         [Button.inline("🔙 Back", b"home")],
     ]
     await safe_edit(event, "👤 Accounts — choose an option:", buttons=rows)
@@ -1445,6 +1445,12 @@ async def message_router(event):
         await handle_pool_target(event, st)
     elif step == "await_pool_text":
         await handle_pool_text(event, st)
+    elif step == "await_fm_prefix":
+        await handle_fm_prefix(event, st)
+    elif step == "await_fm_quota":
+        await handle_fm_quota(event, st)
+    elif step == "await_fm_text":
+        await handle_fm_text(event, st)
     elif step == "await_ld_channels":
         await handle_ld_channels(event, st)
     elif step == "await_ld_text":
@@ -6757,6 +6763,7 @@ cbrain_jobs = {}                   # owner_id -> live ctl dict for 🧠 مغز �
 # POOL BRAIN («مغز استخری»): parallel multi-account leech-then-send.
 pool_sel = {}                      # owner_id -> set(account_id) selected for the pool
 pool_ctl = {}                      # job_id -> {"stop": bool, "owner_id": int, "lock": asyncio.Lock}
+fm_sel = {}                        # owner_id -> set(account_id) selected for Fresh Miner (fleet)
 # Brain stop/pause is now owned by the isolated brain_control.controller
 # (per-owner, mid-account interruptible). See brain_control.py.
 
@@ -8690,6 +8697,280 @@ async def pool_stop_cb(event):
     except Exception:
         pass
     await event.answer("⏹ Stop Pool requested. Leech/send will halt shortly.", alert=True)
+
+
+# =========================================================================== #
+# ⛏ FRESH MINER — the new "build fresh, active contacts then send" section.
+#
+# Replaces the old "Add Contacts" entry. ONE section, TWO models, both on the
+# NEW logic (mine a prefix -> verify who is active right now -> send
+# hottest-first, per account):
+#     👤 Single   one account reaches the quota on its own, then sends.
+#     🌊 Pool     several accounts (one per worker) in parallel, each with the
+#                 SAME per-account quota, each sending its own slice.
+# The engine is rubika/fresh_miner.py (start_job handles 1 or N accounts the
+# same way); this is only the panel wiring, mirroring the Pool Brain flow
+# (select -> prefix -> quota -> marker/text -> launch) so it feels identical.
+# =========================================================================== #
+def _fm_worker_id(acc):
+    try:
+        w = worker.worker_for_account(acc)
+        return w["id"] if w else None
+    except Exception:  # noqa: BLE001
+        return None
+
+
+@bot.on(events.CallbackQuery(data=b"fmine"))
+async def fmine_cb(event):
+    if not is_owner(event):
+        return
+    if not db.list_accounts():
+        await safe_edit(event, "Add an account first.",
+                        buttons=[[Button.inline("➕ Add Account", b"add_account")],
+                                 [Button.inline("🔙 Back", b"sec_accounts")]])
+        return
+    state.pop(event.sender_id, None)
+    fm_sel.pop(event.sender_id, None)
+    await safe_edit(event,
+        "⛏ Fresh Miner — build fresh, active contacts then send\n"
+        f"{LINE}\n"
+        "Make NEW contacts from a phone prefix, keep only the ones Rubika shows\n"
+        "active RIGHT NOW (online / seen today / Recently), then send to them\n"
+        "hottest-first. Pick a model:\n\n"
+        "• 👤 Single — one account reaches your target on its own.\n"
+        "• 🌊 Pool — several accounts (one per worker) in parallel, each to\n"
+        "  the SAME target.",
+        buttons=[
+            [Button.inline("👤 Single account", b"fm_solo")],
+            [Button.inline("🌊 Pool (multi-account)", b"fm_fleet")],
+            [Button.inline("🔙 Back", b"sec_accounts")]])
+
+
+# ----- Single: pick ONE account and go straight to the prefix ----- #
+@bot.on(events.CallbackQuery(data=b"fm_solo"))
+async def fm_solo_cb(event):
+    if not is_owner(event):
+        return
+    rows = [[Button.inline(f"📱 {a['phone']}"
+                           + ("" if a["status"] == "active" else " ⚠️"),
+                           f"fmpick_{a['id']}".encode())]
+            for a in db.list_accounts()]
+    rows.append([Button.inline("🔙 Back", b"fmine")])
+    await safe_edit(event,
+        "👤 Single account — pick the account that will mine & send:",
+        buttons=rows)
+
+
+@bot.on(events.CallbackQuery(pattern=b"fmpick_(\\d+)"))
+async def fm_pick_cb(event):
+    if not is_owner(event):
+        return
+    aid = int(event.pattern_match.group(1))
+    if not db.get_account(aid):
+        await event.answer("Account not found.", alert=True)
+        return
+    state[event.sender_id] = {"step": "await_fm_prefix", "ids": [aid]}
+    await safe_edit(event,
+        "☎️ Send the phone prefix to mine.\n"
+        "Example: `0913` or `09135` (2–10 digits; the rest is generated).",
+        buttons=[[Button.inline("🔙 Cancel", b"fmine")]])
+
+
+# ----- Pool: multi-select, one account per worker ----- #
+def _fm_fleet_menu(owner_id):
+    sel = fm_sel.setdefault(owner_id, set())
+    rows = []
+    for a in db.list_accounts():
+        mark = "✅" if a["id"] in sel else "⬜️"
+        tag = "" if a["status"] == "active" else " ⚠️"
+        rows.append([Button.inline(f"{mark} {a['phone']}{tag}",
+                                   f"fmsel_{a['id']}".encode())])
+    if sel:
+        rows.append([Button.inline(f"🚀 Continue ({len(sel)} accounts)",
+                                   b"fmgo")])
+    rows.append([Button.inline("🔙 Back", b"fmine")])
+    return rows
+
+
+@bot.on(events.CallbackQuery(data=b"fm_fleet"))
+async def fm_fleet_cb(event):
+    if not is_owner(event):
+        return
+    fm_sel.pop(event.sender_id, None)
+    await safe_edit(event,
+        "🌊 Pool — pick accounts (max ONE per worker, session-safety).\n"
+        "All picked accounts mine in parallel; each reaches the SAME target and\n"
+        "sends its OWN fresh contacts.",
+        buttons=_fm_fleet_menu(event.sender_id))
+
+
+@bot.on(events.CallbackQuery(pattern=b"fmsel_(\\d+)"))
+async def fm_sel_cb(event):
+    if not is_owner(event):
+        return
+    aid = int(event.pattern_match.group(1))
+    acc = db.get_account(aid)
+    if not acc:
+        await event.answer("Account not found.", alert=True)
+        return
+    sel = fm_sel.setdefault(event.sender_id, set())
+    if aid in sel:
+        sel.discard(aid)
+    else:
+        # one worker = one account (same session-conflict guard as Pool Brain)
+        wid = _fm_worker_id(acc)
+        for aid2 in sel:
+            acc2 = db.get_account(aid2)
+            if acc2 and _fm_worker_id(acc2) == wid:
+                await event.answer(
+                    "⛔ This worker already has a selected account. Two accounts "
+                    "from one worker isn't allowed (session conflict).",
+                    alert=True)
+                return
+        sel.add(aid)
+    await safe_edit(event, "🌊 Pool — select accounts (one per worker):",
+                    buttons=_fm_fleet_menu(event.sender_id))
+
+
+@bot.on(events.CallbackQuery(data=b"fmgo"))
+async def fm_go_cb(event):
+    if not is_owner(event):
+        return
+    sel = fm_sel.get(event.sender_id, set())
+    if not sel:
+        await event.answer("Pick at least one account first.", alert=True)
+        return
+    state[event.sender_id] = {"step": "await_fm_prefix", "ids": list(sel)}
+    await safe_edit(event,
+        f"☎️ Send the shared prefix for the {len(sel)} accounts.\n"
+        "Example: `0913` or `09135` (2–10 digits; the rest is generated).",
+        buttons=[[Button.inline("🔙 Cancel", b"fmine")]])
+
+
+# ----- shared flow: prefix -> quota -> marker/text -> launch ----- #
+async def handle_fm_prefix(event, st):
+    import fresh_core as _fc
+    prefix = _fc.clean_prefix(event.raw_text.strip())
+    err = _fc.prefix_error(prefix)
+    if err:
+        await event.respond(f"Invalid prefix: {err}\nSend it again (e.g. `0913`).")
+        return
+    st["prefix"] = prefix
+    st["step"] = "await_fm_quota"
+    await event.respond(
+        f"🎯 Prefix `{prefix}` set.\n"
+        "Now send the TARGET — how many FRESH (currently-active) contacts EACH "
+        "account should collect before it sends (e.g. `100`).")
+
+
+async def handle_fm_quota(event, st):
+    raw = "".join(ch for ch in (event.raw_text or "") if ch.isdigit())
+    try:
+        quota = max(1, int(raw))
+    except ValueError:
+        await event.respond("Send a number, e.g. `100`.")
+        return
+    # refuse an impossible prefix/quota BEFORE anyone starts mining
+    import fresh_core as _fc
+    bad = _fc.feasible(_fc.suffix_width(st["prefix"]), quota, len(st.get("ids") or [1]))
+    if bad:
+        await event.respond(f"⛔ {bad}\nSend a smaller target, or go back and use "
+                            "a shorter prefix.")
+        return
+    st["quota"] = quota
+    st["step"] = "await_fm_mode"
+    n = len(st.get("ids") or [])
+    await event.respond(
+        f"🎯 Target: {quota} fresh contacts per account"
+        + (f" × {n} accounts" if n > 1 else "") + ".\n"
+        "Choose what to send once the target is reached:",
+        buttons=[
+            [Button.inline("📌 Marker forward", b"fmmode_marker"),
+             Button.inline("✍️ Plain text", b"fmmode_text")],
+            [Button.inline("🔙 Cancel", b"fmine")]])
+
+
+@bot.on(events.CallbackQuery(data=b"fmmode_marker"))
+async def fm_mode_marker_cb(event):
+    if not is_owner(event):
+        return
+    st = state.get(event.sender_id) or {}
+    if st.get("step") != "await_fm_mode":
+        await event.answer("Expired. Start again.", alert=True)
+        return
+    state.pop(event.sender_id, None)
+    await _fm_launch(event, st, mode="marker", content="")
+
+
+@bot.on(events.CallbackQuery(data=b"fmmode_text"))
+async def fm_mode_text_cb(event):
+    if not is_owner(event):
+        return
+    st = state.get(event.sender_id) or {}
+    if st.get("step") != "await_fm_mode":
+        await event.answer("Expired. Start again.", alert=True)
+        return
+    st["step"] = "await_fm_text"
+    await safe_edit(event, "✍️ Send the text to send to the fresh contacts:",
+                    buttons=[[Button.inline("🔙 Cancel", b"fmine")]])
+
+
+async def handle_fm_text(event, st):
+    text = (event.raw_text or "").strip()
+    if not text:
+        await event.respond("Text can't be empty. Send it again.")
+        return
+    state.pop(event.sender_id, None)
+    await _fm_launch(event, st, mode="text", content=text)
+
+
+async def _fm_launch(event, st, mode, content):
+    owner_id = event.sender_id
+    ids = st.get("ids") or []
+    prefix = st.get("prefix")
+    quota = int(st.get("quota") or 0)
+    accounts = [a for a in (db.get_account(i) for i in ids) if a]
+    if not accounts or not prefix or quota <= 0:
+        await event.respond("Fresh Miner info is incomplete. Start again from "
+                            "Accounts → Fresh Miner.",
+                            buttons=main_menu(is_real_owner(event)))
+        return
+    fm_sel.pop(owner_id, None)
+    try:
+        import fresh_miner as _fmng
+        job_id = await _fmng.start_job(_self_mod(), owner_id, accounts, prefix,
+                                       quota, mode, content)
+    except Exception as e:  # noqa: BLE001
+        await event.respond(f"⛏ Fresh Miner could not start: {repr(e)[:160]}")
+        return
+    if not job_id:
+        # start_job refused the job and already posted a card saying why
+        await event.respond(
+            "⛏ Fresh Miner did not start — see the ⚠️ card in the log group "
+            "for the reason (usually an impossible prefix/target).",
+            buttons=[[Button.inline("🏠 Main Menu", b"home")]])
+        return
+    await event.respond(
+        f"⛏ Fresh Miner started (job #{job_id}) for {len(accounts)} account(s).\n"
+        "Live progress + the final report go to the log group.",
+        buttons=[[Button.inline("⏹ Stop Fresh Miner", f"fmstop_{job_id}".encode())],
+                 [Button.inline("🏠 Main Menu", b"home")]])
+
+
+@bot.on(events.CallbackQuery(pattern=b"fmstop_(\\d+)"))
+async def fm_stop_cb(event):
+    if not is_owner(event):
+        return
+    job_id = int(event.pattern_match.group(1))
+    try:
+        import fresh_miner as _fmng
+        # pass the bot module so the stop also raises stop_flags for every
+        # account in the job -> the send phase halts too (not just mining).
+        _fmng.request_stop(job_id, bot=_self_mod())
+    except Exception:  # noqa: BLE001
+        pass
+    await event.answer("⏹ Stop requested. Mining and sending will halt shortly.",
+                       alert=True)
 
 
 # ----- pool cards (English, ReconBot style) ----- #
