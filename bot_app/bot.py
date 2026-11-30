@@ -8880,14 +8880,23 @@ async def handle_fm_quota(event, st):
     st["quota"] = quota
     st["step"] = "await_fm_mode"
     n = len(st.get("ids") or [])
+    rows = [[Button.inline("📌 Marker forward", b"fmmode_marker"),
+             Button.inline("✍️ Plain text", b"fmmode_text")]]
+    # offer the "File + Caption" auto-upload method too, but only when a file
+    # is actually set in Content (otherwise it would have nothing to send).
+    try:
+        import caption_file
+        if caption_file.has_file():
+            rows.append([Button.inline("📎 File + Caption (auto-upload)",
+                                       b"fmmode_file")])
+    except Exception:  # noqa: BLE001
+        pass
+    rows.append([Button.inline("🔙 Cancel", b"fmine")])
     await event.respond(
         f"🎯 Target: {quota} fresh contacts per account"
         + (f" × {n} accounts" if n > 1 else "") + ".\n"
         "Choose what to send once the target is reached:",
-        buttons=[
-            [Button.inline("📌 Marker forward", b"fmmode_marker"),
-             Button.inline("✍️ Plain text", b"fmmode_text")],
-            [Button.inline("🔙 Cancel", b"fmine")]])
+        buttons=rows)
 
 
 @bot.on(events.CallbackQuery(data=b"fmmode_marker"))
@@ -8913,6 +8922,32 @@ async def fm_mode_text_cb(event):
     st["step"] = "await_fm_text"
     await safe_edit(event, "✍️ Send the text to send to the fresh contacts:",
                     buttons=[[Button.inline("🔙 Cancel", b"fmine")]])
+
+
+@bot.on(events.CallbackQuery(data=b"fmmode_file"))
+async def fm_mode_file_cb(event):
+    """The File + Caption auto-upload method: the file set in 📌 Content is
+    uploaded into each account's Saved Messages, then forwarded to its fresh
+    contacts (the caption is the marker). Reuses caption_file end to end."""
+    if not is_owner(event):
+        return
+    st = state.get(event.sender_id) or {}
+    if st.get("step") != "await_fm_mode":
+        await event.answer("Expired. Start again.", alert=True)
+        return
+    try:
+        import caption_file
+        if not caption_file.has_file():
+            await event.answer(
+                "No File + Caption is set. Set it in 📌 Content first.",
+                alert=True)
+            return
+    except Exception:  # noqa: BLE001
+        await event.answer("File + Caption is unavailable on this build.",
+                           alert=True)
+        return
+    state.pop(event.sender_id, None)
+    await _fm_launch(event, st, mode="file", content="")
 
 
 async def handle_fm_text(event, st):

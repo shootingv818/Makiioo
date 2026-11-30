@@ -219,10 +219,19 @@ def test_fresh_miner_ui_is_wired():
     ok('b"fmine"' in acc, "accounts menu offers Fresh Miner")
     ok('b"contacts"' not in acc,
        "the old Add Contacts button was removed from the accounts menu")
-    # both models exist
+    # both models exist, with all three send methods incl. File + Caption
     for data in ('b"fmine"', 'b"fm_solo"', 'b"fm_fleet"', 'b"fmgo"',
-                 'b"fmmode_marker"', 'b"fmmode_text"'):
+                 'b"fmmode_marker"', 'b"fmmode_text"', 'b"fmmode_file"'):
         ok(f"data={data}" in SRC, f"callback {data} is registered")
+    # the file method is offered only when a file is set, and the engine
+    # handles mode=="file" by uploading via caption_file first
+    q = _fn(SRC, "handle_fm_quota")
+    ok("caption_file" in q and "fmmode_file" in q,
+       "the File+Caption option appears when a file is set")
+    eng = open(os.path.join(_ROOT, "rubika", "fresh_miner.py"),
+               encoding="utf-8").read()
+    ok('mode == "file"' in eng and "upload_for_account" in eng,
+       "the engine uploads the file (caption_file) for the file method")
     for pat in ('b"fmpick_(', 'b"fmsel_(', 'b"fmstop_('):
         ok(f"pattern={pat}" in SRC, f"pattern handler {pat} is registered")
     # the text-input steps are routed by the dispatcher

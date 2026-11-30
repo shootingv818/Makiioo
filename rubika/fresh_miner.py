@@ -616,48 +616,106 @@ async def _send_phase(bot, job_id: int, acc: dict, w):
         fdb.set_account_status(job_id, aid, fdb.A_DONE, "no fresh contacts")
         return
 
+    # Resolve the content method into (send_mode, marker). THREE methods, same
+    # as every other send path in the panel:
+    #   text   -> run_send(mode="text"), no marker
+    #   marker -> forward the global marked post
+    #   file   -> the "File + Caption" method: upload the stored file into this
+    #             account's Saved Messages FIRST (reusing caption_file's proven
+    #             upload + worker/IP fallback), then forward it. The caption IS
+    #             the marker. send_w is the node that actually holds the file.
+    send_mode = "text" if mode == "text" else "marker"
+    marker = None
+    send_w = w
+    if mode == "marker":
+        marker = bot.db.get_marker()
+    elif mode == "file":
+        try:
+            import caption_file
+        except Exception as e:  # noqa: BLE001
+            await _safe_log(bot, fl.card_error(
+                phone=phone, worker_tag=wtag, stage="send",
+                what="File + Caption is unavailable on this build",
+                detail=repr(e)[:200], clock=bot.now()))
+            fdb.set_account_status(job_id, aid, fdb.A_DONE, "capfile missing")
+            return
+        if not caption_file.has_file():
+            await _safe_log(bot, fl.card_error(
+                phone=phone, worker_tag=wtag, stage="send",
+                what="no File + Caption is set",
+                action="set it in 📌 Content → “File + Caption”, then re-run",
+                clock=bot.now()))
+            fdb.set_account_status(job_id, aid, fdb.A_DONE, "no file set")
+            return
+        info = {}
+        up_ok, up_detail = await caption_file.upload_for_account(bot, acc,
+                                                                out=info)
+        if not up_ok:
+            await _safe_log(bot, fl.card_error(
+                phone=phone, worker_tag=wtag, stage="send",
+                what="uploading the File + Caption failed",
+                detail=str(up_detail)[:240],
+                action="check the account/worker, then re-run",
+                clock=bot.now()))
+            fdb.set_account_status(job_id, aid, fdb.A_DONE, "upload failed")
+            return
+        marker = caption_file.get_caption()
+        # send FROM the node that holds the just-uploaded file (the IP-fallback
+        # may have put it on a worker other than this account's home one).
+        send_w = info.get("worker") or w
+
     counts = fdb.grade_counts(job_id, aid)
     fdb.set_account_status(job_id, aid, fdb.A_SENDING)
     fdb.set_status(job_id, fdb.S_SENDING)
+    _method_label = {"text": "Plain text", "marker": "Marker forward",
+                     "file": "File + Caption"}.get(mode, mode)
     await _safe_log(bot, fl.card_stage_note(
-        phone=phone, worker_tag=wtag, title="SEND STARTED",
+        phone=phone, worker_tag=_wtag(send_w), title="SEND STARTED",
         rows=[f"• Recipients : {len(ordered)}  (hottest first)",
               f"• 1. 🟢 Online now : {counts[fc.G_ONLINE]}",
               f"• 2. 🌞 Seen today : {counts[fc.G_TODAY]}",
               f"• 3. 🕓 Recently   : {counts[fc.G_RECENT]}",
-              f"• Content    : {'Plain text' if mode == 'text' else 'Marker forward'}"],
+              f"• Content    : {_method_label}"],
         clock=bot.now()))
 
     try:
-        if _is_remote(bot, w):
-            await bot.run_send_remote(_ctl(job_id).get("owner_id", 0), {
+        if _is_remote(bot, send_w):
+            payload = {
                 "account_id": aid, "phone": phone, "remote": True,
-                "worker_id": w["id"], "total": len(ordered),
+                "worker_id": send_w["id"], "total": len(ordered),
                 "recipients": ordered, "is_resume": False,
-                "mode": mode, "text": content,
+                "mode": send_mode, "text": content,
                 # the order is ALREADY the owner's freshness order; presence
                 # re-ordering here would throw that away.
                 "order_by_presence": False,
-                "fm_job_id": job_id, "suppress_resume_panel": True, "tag": ""})
+                "fm_job_id": job_id, "suppress_resume_panel": True, "tag": ""}
+            if marker is not None:
+                payload["marker"] = marker     # forward THIS post (caption/global)
+            await bot.run_send_remote(_ctl(job_id).get("owner_id", 0), payload)
         else:
             saved_guid = mid = ""
-            if mode != "text":
-                saved_guid, mid = await bot._find_marker_local(
-                    phone, bot.db.get_marker())
+            if send_mode != "text":
+                saved_guid, mid = await bot._find_marker_local(phone, marker)
                 if not mid:
                     await _safe_log(bot, fl.card_error(
                         phone=phone, worker_tag=wtag, stage="send",
-                        what="the marked post was not found in Saved Messages",
-                        action="mark the post again, or use plain-text mode",
+                        what="the post to forward was not found in Saved Messages",
+                        detail=(f"looked up by caption «{marker[:40]}»"
+                                if mode == "file" else "global marker"),
+                        action=("re-run (the file re-uploads)" if mode == "file"
+                                else "mark the post again, or use plain text"),
                         clock=bot.now()))
                     fdb.set_account_status(job_id, aid, fdb.A_DONE,
                                            "marker missing")
                     return
-            await bot.run_send(_ctl(job_id).get("owner_id", 0), {
+            payload = {
                 "account_id": aid, "phone": phone, "saved_guid": saved_guid,
-                "mid": mid, "recipients": ordered, "mode": mode,
+                "mid": mid, "recipients": ordered, "mode": send_mode,
                 "text": content, "fm_job_id": job_id,
-                "suppress_resume_panel": True, "tag": ""})
+                "suppress_resume_panel": True, "tag": ""}
+            if marker is not None:
+                payload["marker"] = marker
+            await bot.run_send(_ctl(job_id).get("owner_id", 0), payload)
     except Exception as e:  # noqa: BLE001
         await _safe_log(bot, fl.card_error(
             phone=phone, worker_tag=wtag, stage="send",

@@ -83,6 +83,24 @@ sys.modules["account_conn"] = _ac
 
 os.environ["FRESH_DB_PATH"] = os.path.join(_TMP, "fm.db")
 
+# caption_file is imported lazily by fresh_miner's file-mode send; stub it so
+# the file method can be driven offline (no rubpy upload).
+_cf = types.ModuleType("caption_file")
+_cf_state = {"has": True, "caption": "MY-CAPTION", "uploaded": 0}
+_cf.has_file = lambda: _cf_state["has"]
+_cf.get_caption = lambda: _cf_state["caption"]
+
+
+async def _cf_upload(bot, acc, out=None):
+    _cf_state["uploaded"] += 1
+    if out is not None:
+        out["worker"] = None          # local upload (home node)
+    return True, "local"
+
+
+_cf.upload_for_account = _cf_upload
+sys.modules["caption_file"] = _cf
+
 import fresh_core as fc    # noqa: E402
 import fresh_db as fdb     # noqa: E402
 import fresh_live as fl    # noqa: E402
@@ -723,6 +741,42 @@ def test_stop_propagates_to_stop_flags_for_the_send_phase():
     ok(fm.is_stopped(jid), "the job's own stop flag is set too")
 
 
+def test_file_caption_method_uploads_then_forwards_to_fresh():
+    """The owner's actual send method: File + Caption auto-upload. The file is
+    uploaded to the account's Saved Messages first (caption_file), then the
+    caption is used as the forward marker for the FRESH contacts only."""
+    _setup()
+    _cf_state["uploaded"] = 0
+    _cf_state["has"] = True
+    w = World(hit_every=2, grade_cycle=[fc.G_ONLINE])
+    bot = FakeBot(w)
+    accs = _fleet(w, ["97200"])            # remote account
+    jid = run_full(bot, 5, accs, "0913", 6, "file", "")
+    ok(_cf_state["uploaded"] >= 1, "the file was uploaded before sending")
+    eq(len(w.sends), 1, "one send leg ran")
+    s = w.sends[0]
+    eq(s.get("marker"), "MY-CAPTION", "the caption is used as the forward marker")
+    eq(s.get("mode"), "marker", "file mode forwards (not plain text)")
+    ok(len(s["recipients"]) >= 6, "it sent to the fresh contacts")
+    ok(fdb.sent_count(jid, accs[0]["id"]) > 0, "confirmed sends were recorded")
+
+
+def test_file_method_refused_when_no_file_set():
+    """Picking file mode with no file set must fail with a clear card, never a
+    silent nothing."""
+    _setup()
+    _cf_state["has"] = False
+    try:
+        w = World(hit_every=2, grade_cycle=[fc.G_ONLINE])
+        bot = FakeBot(w)
+        accs = _fleet(w, ["97210"])
+        jid = run_full(bot, 5, accs, "0913", 6, "file", "")
+        eq(len(w.sends), 0, "nothing is sent when no file is set")
+        ok(_has(w, "no File + Caption is set"), "a clear reason is posted")
+    finally:
+        _cf_state["has"] = True
+
+
 def test_sent_recording_fires_and_mirrors_global_ledger():
     """The fm_job_id bug: if the send payload used the wrong key, nothing would
     be marked sent and the global ledger would never fill. Prove both happen."""
@@ -783,6 +837,8 @@ def main():
                test_one_live_card_is_edited_not_respammed,
                test_local_account_uses_one_serialised_connection,
                test_stop_propagates_to_stop_flags_for_the_send_phase,
+               test_file_caption_method_uploads_then_forwards_to_fresh,
+               test_file_method_refused_when_no_file_set,
                test_sent_recording_fires_and_mirrors_global_ledger,
                test_fleet_card_used_for_multiple_accounts):
         try:
