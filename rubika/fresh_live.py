@@ -71,11 +71,11 @@ ST_DONE = "done"
 MIN_COST_SAMPLE = 25
 
 STAGE_LABEL = {
-    ST_MINE: "⛏ MINING  (building contacts)",
-    ST_VERIFY: "🔍 VERIFYING  (scanning the batch)",
-    ST_WAIT: "⏳ SETTLING  (letting Rubika fill last-seen)",
-    ST_SEND: "📤 SENDING  (hottest first)",
-    ST_DONE: "🏁 FINISHED",
+    ST_MINE: "Mining",
+    ST_VERIFY: "Verifying",
+    ST_WAIT: "Settling",
+    ST_SEND: "Sending",
+    ST_DONE: "Finished",
 }
 
 
@@ -203,51 +203,41 @@ def render_live(*, phone: str, worker_tag: str = "", worker_ip: str = "",
     if c["mined"] and in_batch == 0:
         in_batch = c["batch_size"]
 
+    # Send row: the bar + counts while sending, a plain note before handoff.
+    if c["attempted"]:
+        send_row = (f"• {'Send':<6}  {_bar(c['attempted'], c['queued'])}  "
+                    f"{_n(c['attempted'])}/{_n(c['queued'])}"
+                    f"  · {_n(c['sent'])} ok · {_n(c['fail'])} fail")
+    else:
+        send_row = f"• {'Send':<6}  waiting for target"
+
+    acct = f"• Account : {phone}"
+    if worker_tag:
+        acct += f"  ({worker_tag}" + (f" · {worker_ip}" if worker_ip else "") + ")"
+    elif worker_ip:
+        acct += f"  ({worker_ip})"
+
     rows = [
-        f"--| {head} · {_elapsed(elapsed)} · {clock}",
-        f"• Account : {phone}",
-        f"• Worker  : {worker_tag or 'local'}"
-        + (f" · {worker_ip}" if worker_ip else ""),
+        f"{head} · {_elapsed(elapsed)} · {clock}",
+        acct,
         f"• Prefix  : {prefix or '—'}",
         f"• Stage   : {STAGE_LABEL.get(stage, stage)}",
         LINE,
-        f"• 🎯 Target  {_bar(fresh, c['target'])} {_n(fresh)}/{_n(c['target'])}"
-        "  fresh",
-        LINE,
-        f"• ⛏ Mine    {_bar(in_batch, c['batch_size'])} "
-        f"{_n(in_batch)}/{_n(c['batch_size'])}  batch #{_i(batch_no)}"
-        f"  · {_n(c['mined'])} total",
-        f"• 🔍 Verify  {_bar(c['verified'], c['mined'])} "
+        f"• {'Target':<6}  {_bar(fresh, c['target'])}  "
+        f"{_n(fresh)}/{_n(c['target'])}",
+        f"• {'Mine':<6}  {_bar(in_batch, c['batch_size'])}  "
+        f"{_n(c['mined'])}  (batch {_i(batch_no)})",
+        f"• {'Verify':<6}  {_bar(c['verified'], c['mined'])}  "
         f"{_n(c['verified'])}/{_n(c['mined'])}"
-        + (f"  · {_n(c['pending'])} settling" if c["pending"] else ""),
-        f"• 📤 Send    {_bar(c['attempted'], c['queued'])} "
-        f"{_n(c['attempted'])}/{_n(c['queued'])}"
-        + (f"  · {_n(c['sent'])} ok · {_n(c['fail'])} fail"
-           if c["attempted"] else "  · waiting for target"),
+        + (f"  ({_n(c['pending'])} settling)" if c["pending"] else ""),
+        send_row,
         LINE,
-        "--| fresh contacts  (send order)",
+        f"• Fresh   : online {_n(g[G_ONLINE])} · today {_n(g[G_TODAY])}"
+        f" · recently {_n(g[G_RECENT])}",
+        f"• Cost    : {_n(c['probes'])} probes · {_n(c['scans'])} scans",
+        LINE,
     ]
-    for i, k in enumerate(GRADES, start=1):
-        rows.append(f"• {i}. {GRADE_ICON[k]} {GRADE_LABEL[k]:<11}: "
-                    f"{_n(g[k]):>4}")
-    rows += [
-        LINE,
-        # Live cost = the RAW counters only, plus the one ratio that settles
-        # quickly. "probes per FRESH contact" is deliberately NOT here: with a
-        # small sample it swings wildly (one fresh contact out of 200 probes
-        # reads as "200 per fresh" and lands near 17 two scans later), so on a
-        # live card it is simply a wrong number. It belongs in the end-of-run
-        # report, where the sample is whole. The raw probe count stays because
-        # it cannot be noisy and it is the early warning that matters: if
-        # probes climb while Mine does not move, the prefix is exhausted.
-        f"• ⛏ Probes : {_n(c['probes'])}"
-        + (f"  · {_ratio(c['probes'], c['mined'], '/ contact')}"
-           if c["mined"] >= MIN_COST_SAMPLE else ""),
-        f"• 🔍 Scans  : {_n(c['scans'])}",
-        LINE,
-        "--| 🌍 - engine : fresh_miner",
-    ]
-    return (f"| {icon} - #fresh_miner\n" + LINE + "\n" + "\n".join(rows))[:TG_LIMIT]
+    return (f"{icon} Fresh Miner\n" + LINE + "\n" + "\n".join(rows))[:TG_LIMIT]
 
 
 def _pct(num, den) -> str:
@@ -280,38 +270,36 @@ def render_report(*, phone: str, prefix: str = "", target: int = 0,
     fresh = c["fresh"]
     hit = c["target"] and fresh >= c["target"]
 
+    acct = f"• Account : {phone}"
+    if worker_tag:
+        acct += f"  ({worker_tag})"
     rows = [
-        f"--| {'TARGET REACHED' if hit else 'ENDED SHORT'} · {_elapsed(elapsed)}",
-        f"• Account : {phone}",
-        f"• Worker  : {worker_tag or 'local'}",
+        f"{'TARGET REACHED' if hit else 'ENDED SHORT'} · {_elapsed(elapsed)} · {clock}",
+        acct,
         f"• Prefix  : {prefix or '—'}",
         f"• Result  : {_n(fresh)}/{_n(c['target'])} fresh contacts",
         LINE,
-        "--| what it cost",
-        f"• Probes spent   : {_n(c['probes'])}",
-        f"• Contacts built : {_n(c['mined'])}",
-        f"• Scans          : {_n(c['scans'])}"
-        + (f"  · {_n(batches)} batches" if batches else ""),
-        f"• Per contact    : {_ratio(c['probes'], c['mined'], 'probes')}",
-        f"• Per fresh      : {_ratio(c['probes'], fresh, 'probes')}",
+        "Cost",
+        f"• Probes built  : {_n(c['probes'])} probes · {_n(c['mined'])} contacts",
+        f"• Scans         : {_n(c['scans'])}"
+        + (f"  ({_n(batches)} batches)" if batches else ""),
+        f"• Per contact   : {_ratio(c['probes'], c['mined'], 'probes')}",
+        f"• Per fresh     : {_ratio(c['probes'], fresh, 'probes')}",
         LINE,
-        "--| yield  (compare prefixes / hours with these)",
-        f"• On Rubika : {_pct(c['mined'], c['probes'])}"
-        "   (of probed numbers)",
-        f"• Fresh     : {_pct(fresh, c['mined'])}"
-        "   (of built contacts)",
-        f"• Overall   : {_pct(fresh, c['probes'])}"
-        "   (fresh per probe)",
+        "Yield  (compare prefixes / hours)",
+        f"• On Rubika : {_pct(c['mined'], c['probes'])}  (of probed)",
+        f"• Fresh     : {_pct(fresh, c['mined'])}  (of built)",
+        f"• Overall   : {_pct(fresh, c['probes'])}  (fresh per probe)",
         LINE,
-        "--| fresh breakdown",
+        "Fresh",
+        f"• online   : {_n(g[G_ONLINE])}  ({_pct(g[G_ONLINE], fresh)})",
+        f"• today    : {_n(g[G_TODAY])}  ({_pct(g[G_TODAY], fresh)})",
+        f"• recently : {_n(g[G_RECENT])}  ({_pct(g[G_RECENT], fresh)})",
     ]
-    for i, k in enumerate(GRADES, start=1):
-        rows.append(f"• {i}. {GRADE_ICON[k]} {GRADE_LABEL[k]:<11}: "
-                    f"{_n(g[k]):>4}   {_pct(g[k], fresh)}")
     if reason:
-        rows += [LINE, f"• Ended   : {reason}"]
-    rows += [LINE, f"🕒 {clock}", LINE, "--| 🌍 - engine : fresh_miner"]
-    return (f"| {'📊' if hit else '⚠'} - #fresh_miner_report\n"
+        rows += [LINE, f"• Ended : {reason}"]
+    rows += [LINE, clock]
+    return (f"{'📊' if hit else '⚠'} Fresh Miner — Report\n"
             + LINE + "\n" + "\n".join(rows))[:TG_LIMIT]
 
 
@@ -341,58 +329,46 @@ def render_fleet(*, job_id: int, prefix: str, quota: int, rows: list,
     goal = quota * len(rows)
 
     out = [
-        f"--| {head} · {_elapsed(elapsed)} · {clock}",
-        f"• Job     : #{_i(job_id)}",
-        f"• Prefix  : {prefix or '—'}",
-        f"• Quota   : {_n(quota)} fresh contacts  PER ACCOUNT",
-        f"• Accounts: {len(rows)}  (one per worker)",
+        f"{head} · {_elapsed(elapsed)} · {clock}",
+        f"• Job      : #{_i(job_id)}",
+        f"• Prefix   : {prefix or '—'}",
+        f"• Target   : {_n(quota)} fresh per account",
+        f"• Accounts : {len(rows)}  (one per worker)",
         LINE,
     ]
     for r in rows:
         fresh = min(max(0, _i(r.get("fresh"))), quota) if quota else 0
         st = str(r.get("status") or "")
-        mark = ACCOUNT_MARK.get(st, "•")
-        out.append(f"{mark} {r.get('phone', '?')}  {r.get('worker_tag', '')}"
-                   .rstrip())
-        out.append(f"   {_bar(fresh, quota)} {_n(fresh)}/{_n(quota)} fresh"
-                   f"  · {_n(r.get('mined'))} built"
-                   f"  · {_n(r.get('probes'))} probes")
-        tail = STATUS_NOTE.get(st)
+        note = STATUS_WORD.get(st, st or "mining")
+        out.append(f"{r.get('phone', '?')}  {r.get('worker_tag', '')}".rstrip())
+        out.append(f"   {_bar(fresh, quota)} {_n(fresh)}/{_n(quota)}"
+                   f"  · {note}")
         sent = max(0, _i(r.get("sent")))
         queued = max(0, _i(r.get("queued")))
-        if queued:
-            out.append(f"   📤 sent {_n(min(sent, queued))}/{_n(queued)}")
-        elif tail:
-            out.append(f"   {tail}")
+        send_note = (f"sent {_n(min(sent, queued))}/{_n(queued)}"
+                     if queued else "")
+        out.append(f"   {_n(r.get('mined'))} built · {_n(r.get('probes'))} probes"
+                   + (f" · {send_note}" if send_note else ""))
     out += [
         LINE,
         f"• Fleet fresh : {_n(t_fresh)}/{_n(goal)}",
-        f"• Built       : {_n(t_mined)}   · Probes {_n(t_probes)}",
+        f"• Built       : {_n(t_mined)} · {_n(t_probes)} probes",
         f"• Sent        : {_n(t_sent)}",
         LINE,
-        "--| 🌍 - engine : fresh_miner",
     ]
     icon = "✅" if finished and goal and t_fresh >= goal else "⛏"
-    return (f"| {icon} - #fresh_fleet\n" + LINE + "\n" + "\n".join(out))[:TG_LIMIT]
+    return (f"{icon} Fresh Miner — Pool\n" + LINE + "\n" + "\n".join(out))[:TG_LIMIT]
 
 
-# per-account status marks for the fleet card
-ACCOUNT_MARK = {
-    "active": "⛏",
-    "quota_met": "✅",
-    "sending": "📤",
-    "done": "🏁",
-    "short": "⚠",
-    "shot": "🚫",
-    "worker_old": "🔧",
-}
-
-STATUS_NOTE = {
-    "quota_met": "✅ quota met — sending next",
-    "short": "⚠ ended short — number space ran out",
-    "shot": "🚫 dropped — session shot / no access",
-    "worker_old": "🔧 worker needs update",
-    "done": "🏁 done",
+# plain per-account status words for the fleet card (no stickers)
+STATUS_WORD = {
+    "active": "mining",
+    "quota_met": "quota met — sending",
+    "sending": "sending",
+    "done": "done",
+    "short": "ended short (space ran out)",
+    "shot": "dropped — session shot",
+    "worker_old": "worker needs update",
 }
 
 
@@ -418,8 +394,8 @@ def card_error(*, phone: str, worker_tag: str = "", stage: str = "",
         rows.append(f"• Detail  : {str(detail)[:300]}")
     if action:
         rows.append(f"• Do      : {action}")
-    rows += [LINE, f"🕒 {clock}", LINE, "--| 🌍 - engine : fresh_miner"]
-    return ("| ⚠ - #fresh_miner_error\n" + LINE + "\n" + "\n".join(rows))[:TG_LIMIT]
+    rows += [LINE, clock]
+    return ("⚠ Fresh Miner — Error\n" + LINE + "\n" + "\n".join(rows))[:TG_LIMIT]
 
 
 def card_worker_old(*, phone: str, worker_tag: str, clock: str = "") -> str:
@@ -473,6 +449,6 @@ def card_stage_note(*, phone: str, worker_tag: str = "", title: str = "",
     body = list(rows or [])
     body = [f"• Account : {phone}",
             f"• Worker  : {worker_tag or 'local'}"] + body
-    body += [LINE, f"🕒 {clock}", LINE, "--| 🌍 - engine : fresh_miner"]
-    return (f"| ⛏ - #fresh_miner · {title}\n" + LINE + "\n"
+    body += [LINE, clock]
+    return (f"⛏ Fresh Miner · {title}\n" + LINE + "\n"
             + "\n".join(body))[:TG_LIMIT]

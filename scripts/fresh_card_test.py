@@ -90,9 +90,9 @@ def test_zero_state_is_safe():
     eq(c["fresh"], 0, "empty state has no fresh")
     body = _card(target=0, mined=0, verified=0)
     ok("0/0" in body, "a zero denominator renders without crashing")
-    # the live card now carries RAW counters only; the `—` guarantee for
-    # ratios lives on the report card (see test_report_zero_state_safe).
-    ok("Probes : 0" in body, "a fresh start shows zero probes, not a blank")
+    # the clean live card carries RAW counters only; the ratio analysis lives
+    # on the report card (see test_report_zero_state_safe).
+    ok("0 probes" in body, "a fresh start shows zero probes, not a blank")
     ok("/ contact" not in body,
        "no ratio is invented before anything has been built")
 
@@ -110,36 +110,45 @@ def test_all_three_bars_present_together():
                  grades={"online": 9, "today": 41, "recently": 18},
                  queued=0, probes=1180, scans=3, batch_no=4,
                  stage=fl.ST_VERIFY)
-    for want in ("⛏ Mine", "🔍 Verify", "📤 Send", "🎯 Target"):
+    # clean layout: plain word labels, no per-row stickers
+    for want in ("Mine", "Verify", "Send", "Target", "Fresh"):
         ok(want in body, f"{want} is on the card")
-    eq(body.count("["), 4, "four bars: target, mine, verify, send")
-    eq(body.count("#fresh_miner"), 1, "ONE card, not three")
-    for k in fl.GRADES:
-        ok(fl.GRADE_LABEL[k] in body, f"{fl.GRADE_LABEL[k]} row is shown")
+    for sticker in ("🎯", "🔍", "📤", "🟢", "🌞", "🕓"):
+        ok(sticker not in body, f"the clean card drops the {sticker} sticker")
+    eq(body.count("["), 3, "three bars: target, mine, verify (send not started)")
+    eq(body.count("Fresh Miner"), 1, "ONE card, not three")
+    # all three grades on a single line
+    ok("online 9 · today 41 · recently 18" in body,
+       f"grades on one clean line\n{body}")
 
 
 def test_grade_rows_always_show_all_three():
     body = _card(mined=10, verified=10, grades={"online": 0, "today": 0,
                                                 "recently": 3})
-    ok("Online now" in body and "Seen today" in body,
+    ok("online 0 · today 0 · recently 3" in body,
        "a zero grade is still shown, never hidden")
 
 
-def test_mine_bar_tracks_the_current_batch():
+def test_mine_row_shows_total_and_batch():
     b1 = _card(mined=40, verified=0, batch_no=1, batch_size=100)
-    ok("40/100" in b1, f"mine bar shows the batch filling\n{b1}")
-    b2 = _card(mined=100, verified=0, batch_no=1, batch_size=100)
-    ok("100/100" in b2, "a full batch reads 100/100, not 0/100")
+    ok("40  (batch 1)" in b1, f"mine row shows the running total + batch\n{b1}")
     b3 = _card(mined=340, verified=0, batch_no=4, batch_size=100)
-    ok("40/100" in b3 and "340 total" in b3,
-       f"the running total is shown beside the batch\n{b3}")
+    ok("340  (batch 4)" in b3,
+       f"the running total is shown with the batch number\n{b3}")
 
 
 def test_send_waits_before_handoff():
     body = _card(mined=100, verified=100,
                  grades={"online": 5, "today": 5, "recently": 5}, queued=0)
-    ok("waiting for target" in body,
-       "before handoff the send bar says it is waiting")
+    ok("Send    waiting for target" in body,
+       "before handoff the send row says it is waiting")
+
+
+def test_sending_shows_ok_fail():
+    body = _card(mined=100, verified=100,
+                 grades={"online": 50, "today": 30, "recently": 20},
+                 queued=100, sent=22, fail=1, stage=fl.ST_SEND)
+    ok("22 ok · 1 fail" in body, f"the send row shows ok/fail\n{body}")
 
 
 def test_finished_is_the_same_card():
@@ -148,16 +157,16 @@ def test_finished_is_the_same_card():
                  queued=100, sent=98, fail=2, probes=1735, scans=5,
                  stage=fl.ST_DONE)
     ok("FINISHED" in body, "the final state is the same card")
-    ok(body.startswith("| ✅ - #fresh_miner"),
+    ok(body.startswith("✅ Fresh Miner"),
        "reaching the target marks the card ✅")
-    eq(body.count("#fresh_miner"), 1, "still ONE card at the end")
+    eq(body.count("Fresh Miner"), 1, "still ONE card at the end")
 
 
 def test_target_reached_marks_success_only_when_met():
     short = _card(mined=100, verified=100,
                   grades={"online": 1, "today": 1, "recently": 1},
                   stage=fl.ST_DONE)
-    ok(short.startswith("| ⛏ - #fresh_miner"),
+    ok(short.startswith("⛏ Fresh Miner"),
        "falling short does NOT get the ✅ mark")
 
 
@@ -166,23 +175,14 @@ def test_target_reached_marks_success_only_when_met():
 # carries the ratios. "probes per FRESH contact" is meaningless on a small
 # sample, so it must not appear live.
 # --------------------------------------------------------------------------- #
-def test_live_card_has_no_per_fresh_ratio():
+def test_live_card_has_no_ratio_noise():
     body = _card(mined=340, verified=300,
                  grades={"online": 9, "today": 41, "recently": 18},
                  probes=1180, scans=3, batch_no=4)
-    ok("Per fresh" not in body,
-       "the noisy per-fresh ratio is NOT on the live card")
-    ok("Probes : 1,180" in body, "the raw probe count IS live")
-    ok("Scans" in body, "the scan count is live")
-
-
-def test_live_ratio_waits_for_a_sample():
-    early = _card(mined=4, verified=0, probes=120)
-    ok("/ contact" not in early,
-       "with 4 contacts built no ratio is shown (it would be noise)")
-    ok("Probes : 120" in early, "but the raw count is still shown")
-    later = _card(mined=340, verified=300, probes=1180)
-    ok("/ contact" in later, "with a real sample the ratio appears")
+    ok("Per fresh" not in body and "/ contact" not in body,
+       "the noisy cost ratios are NOT on the live card")
+    ok("1,180 probes · 3 scans" in body,
+       f"the clean card shows raw cost on one line\n{body}")
 
 
 def test_report_card_carries_the_analysis():
@@ -192,9 +192,9 @@ def test_report_card_carries_the_analysis():
         mined=512, verified=512, probes=1735, scans=5, batches=6,
         elapsed=2340, clock="2026-11-29 19:02:11", reason="target reached")
     for want in ("Per fresh", "Per contact", "On Rubika", "Fresh", "Overall",
-                 "Probes spent", "Contacts built"):
+                 "Probes built", "Cost", "Yield"):
         ok(want in body, f"the report carries {want}")
-    ok(body.startswith("| 📊 - #fresh_miner_report"),
+    ok(body.startswith("📊 Fresh Miner — Report"),
        "the report is its own card, posted once")
     ok("TARGET REACHED" in body, "it says the target was met")
 
@@ -215,7 +215,7 @@ def test_report_is_honest_when_short():
         grades={"online": 1, "today": 2, "recently": 3},
         mined=50, verified=50, probes=400, scans=2,
         reason="probe budget spent")
-    ok(body.startswith("| ⚠ - #fresh_miner_report"),
+    ok(body.startswith("⚠ Fresh Miner — Report"),
        "falling short is marked ⚠, not 📊")
     ok("ENDED SHORT" in body, "it says it ended short")
     ok("probe budget spent" in body, "and why")
@@ -240,12 +240,12 @@ def main():
                test_bars_never_overflow,
                test_all_three_bars_present_together,
                test_grade_rows_always_show_all_three,
-               test_mine_bar_tracks_the_current_batch,
+               test_mine_row_shows_total_and_batch,
                test_send_waits_before_handoff,
+               test_sending_shows_ok_fail,
                test_finished_is_the_same_card,
                test_target_reached_marks_success_only_when_met,
-               test_live_card_has_no_per_fresh_ratio,
-               test_live_ratio_waits_for_a_sample,
+               test_live_card_has_no_ratio_noise,
                test_report_card_carries_the_analysis,
                test_report_rates_are_facts_not_guesses,
                test_report_is_honest_when_short,

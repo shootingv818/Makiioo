@@ -272,9 +272,8 @@ async def _run_account(bot, job_id: int, acc: dict):
         phone=phone, worker_tag=wtag,
         title="QUOTA MET" if met else "ENDED SHORT",
         rows=[f"• Fresh   : {fresh}/{quota}",
-              f"• 🟢 Online now : {counts[fc.G_ONLINE]}",
-              f"• 🌞 Seen today : {counts[fc.G_TODAY]}",
-              f"• 🕓 Recently   : {counts[fc.G_RECENT]}",
+              f"• Grades  : online {counts[fc.G_ONLINE]} · "
+              f"today {counts[fc.G_TODAY]} · recently {counts[fc.G_RECENT]}",
               f"• Built   : {counts[fc.G_STALE] + fresh + counts[fc.G_UNKNOWN]}"
               f"  (stale {counts[fc.G_STALE]}, unknown {counts[fc.G_UNKNOWN]})"]
              + ([] if met else
@@ -289,11 +288,14 @@ async def _run_account(bot, job_id: int, acc: dict):
 
 
 def _probe_delay(bot) -> float:
-    """Decision 8: the project's existing discovery speed, no second setting."""
+    """Seconds between probes. Fresh Miner uses its OWN delay (default 0.5s,
+    fast — the owner has no add-rate limit) stored in the generic app_settings
+    k/v so it is tunable without touching the pinned core db schema and without
+    slowing down Discovery / Pool Brain, which keep their own setting."""
     try:
-        return float(bot.db.get_discovery_delay())
+        return max(0.0, float(bot.db.get_float_setting("fm_probe_delay", 0.5)))
     except Exception:  # noqa: BLE001
-        return 1.0
+        return 0.5
 
 
 # --------------------------------------------------------------------------- #
@@ -672,9 +674,8 @@ async def _send_phase(bot, job_id: int, acc: dict, w):
     await _safe_log(bot, fl.card_stage_note(
         phone=phone, worker_tag=_wtag(send_w), title="SEND STARTED",
         rows=[f"• Recipients : {len(ordered)}  (hottest first)",
-              f"• 1. 🟢 Online now : {counts[fc.G_ONLINE]}",
-              f"• 2. 🌞 Seen today : {counts[fc.G_TODAY]}",
-              f"• 3. 🕓 Recently   : {counts[fc.G_RECENT]}",
+              f"• Order      : online {counts[fc.G_ONLINE]} · "
+              f"today {counts[fc.G_TODAY]} · recently {counts[fc.G_RECENT]}",
               f"• Content    : {_method_label}"],
         clock=bot.now()))
 

@@ -295,21 +295,31 @@ def needs_more(fresh: int, quota: int) -> int:
     return max(0, max(1, int(quota)) - max(0, int(fresh)))
 
 
+# How big a buffer of still-unverified contacts to keep IN FLIGHT per unit of
+# remaining need. Only a FRACTION of built contacts turn out fresh (someone
+# "online now" is the minority), so pausing the miner the instant
+# fresh+pending == quota makes it stall for the whole settle wait and then
+# discover most of that batch was stale. Keeping several times the remaining
+# need in flight keeps the miner busy during the settle wait instead of idle —
+# the owner has no add-rate limit and asked for maximum speed. Over-building a
+# little is fine: stale contacts just stay in the address book (decision 7).
+MINE_BUFFER = 4
+
+
 def should_keep_mining(*, fresh: int, pending: int, quota: int) -> bool:
     """Should the miner lease ANOTHER block?
 
-    Mining and verifying run concurrently, and verifying is the slower of the
-    two. If mining only stopped once FRESH reached the quota it would race
-    millions of numbers ahead while verification crawled behind — the loop
-    would never catch up on a large prefix. So mining pauses as soon as there
-    are enough contacts IN FLIGHT (already fresh, plus pending a verdict) to
-    plausibly cover the quota, and resumes only if verification proves some of
-    those pending ones stale and the quota is still unmet. This paces mining to
-    verification instead of letting it run away.
+    Mining and verifying run concurrently. The miner keeps going until the
+    quota of FRESH contacts is met, but it will pause (letting verify catch up)
+    once it already has a healthy BUFFER of unverified contacts in flight for
+    the remaining need — so it never races millions of numbers ahead, yet never
+    sits idle through the settle wait either. It resumes the moment verify
+    drains that buffer below the mark and the quota is still unmet.
     """
     if quota_met(fresh, quota):
         return False
-    return (int(fresh) + int(pending)) < max(1, int(quota))
+    remaining = max(1, int(quota) - max(0, int(fresh)))
+    return int(pending) < remaining * MINE_BUFFER
 
 
 def should_verify(*, unverified: int, settled: int, mining_done: bool,

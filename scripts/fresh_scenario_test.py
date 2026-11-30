@@ -33,6 +33,8 @@ _db.mark_leeched = lambda p, on: _LEECHED.add(p)
 _db.rubika_was_sent = lambda p: p in _SENT
 _db.rubika_mark_sent = lambda p: _SENT.add(p)
 _db.get_discovery_delay = lambda: 0
+_db.get_float_setting = lambda k, d=0.0: 0.0      # no real probe delay in tests
+_db.get_setting = lambda k, d=None: d
 _db.get_max_errors = lambda: 3
 _db.get_resume_wait = lambda: 1
 _db.get_marker = lambda: "MARK"
@@ -665,11 +667,11 @@ def test_one_live_card_is_edited_not_respammed():
     bot = FakeBot(w)
     accs = _fleet(w, ["97020"])
     jid = run_full(bot, 5, accs, "0913", 8, "text", "hi")
-    live = [t for t in w.logs if t.startswith("| ⛏ - #fresh_miner\n")
-            or t.startswith("| ✅ - #fresh_miner\n")]
+    live = [t for t in w.logs if t.startswith("⛏ Fresh Miner\n")
+            or t.startswith("✅ Fresh Miner\n")]
     ok(w.edits >= 1, "the live card was EDITED, not re-posted")
     ok(len(live) >= 1, "a live card exists")
-    reports = [t for t in w.logs if "#fresh_miner_report" in t]
+    reports = [t for t in w.logs if "Fresh Miner — Report" in t]
     eq(len(reports), 1, "exactly ONE report card per account")
     ok("Per fresh" in reports[0], "the report carries the cost analysis")
 
@@ -804,9 +806,9 @@ def test_fleet_card_used_for_multiple_accounts():
     bot = FakeBot(w)
     accs = _fleet(w, ["97030", "97031"])
     jid = run_full(bot, 5, accs, "0913", 4, "text", "hi")
-    ok(any("#fresh_fleet" in t for t in w.logs),
+    ok(any("Fresh Miner — Pool" in t for t in w.logs),
        "a fleet run uses the ONE fleet card")
-    reports = [t for t in w.logs if "#fresh_miner_report" in t]
+    reports = [t for t in w.logs if "Fresh Miner — Report" in t]
     eq(len(reports), 2, "one report per account")
 
 
