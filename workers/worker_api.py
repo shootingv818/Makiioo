@@ -302,6 +302,15 @@ def _build_app():
         delay: float = 1.0
         default_first: str = "Friend"
 
+    class ContactsGradeIn(BaseModel):
+        """Fresh Miner: grade the freshness of specific contacts.
+
+        A remote account's session lives on THIS worker, so the master cannot
+        read its presence data — the grading has to happen here.
+        """
+        phone: str
+        guids: list = []
+
     class SendListIn(BaseModel):
         phone: str
         marker: str
@@ -1154,6 +1163,53 @@ def _build_app():
             return {"ok": True, "photos_b64": photos, "count": len(photos)}
         except Exception as e:  # noqa: BLE001
             return {"ok": False, "count": 0, "error": repr(e)[:200]}
+
+    @app.post("/contacts/grade")
+    async def contacts_grade(body: ContactsGradeIn,
+                             authorization: str = Header(None)):
+        """Fresh Miner: return a freshness GRADE for each requested guid.
+
+        Uses the project's OWN send scan (send_order) — the same presence
+        decoding the normal send already relies on — so this section can never
+        disagree with the send order about who is active. One contact-list pass
+        covers every guid asked for.
+
+        Grades: online / today / recently are FRESH, stale is not, and unknown
+        means Rubika has not filled last-seen yet so the master will ask again
+        with the next batch instead of discarding the contact.
+
+        `graded` is echoed back so an OLD worker (which has no such field) is
+        detectable by the master and reported as "needs update" rather than
+        silently returning zero fresh contacts.
+        """
+        _auth(authorization)
+        want = [str(g) for g in (body.guids or []) if g]
+
+        async def _do(client):
+            import fresh_core as fc
+            import send_order as so
+            wanted = set(want)
+            out = {}
+            for u in await so._fetch(client, "contacts"):
+                g = so._guid_of(u)
+                if g and g in wanted:
+                    out[g] = fc.grade_contact(u, send_order=so)
+            # A guid the contact list did not return at all is not "stale" —
+            # it is simply not there yet, so it must come back for a re-scan.
+            for g in want:
+                out.setdefault(g, fc.G_UNKNOWN)
+            return out
+
+        try:
+            grades = await account_conn.call(body.phone, _do, timeout=1800)
+            return {"ok": True, "graded": True, "grades": grades,
+                    "count": len(grades)}
+        except account_conn.InvalidAuthError as e:
+            return {"ok": False, "graded": True, "dead": True,
+                    "error": f"session invalid: {str(e)[:150]}"}
+        except Exception as e:  # noqa: BLE001
+            return {"ok": False, "graded": True,
+                    "error": f"{type(e).__name__}: {str(e)[:150]}"}
 
     @app.post("/contacts/add")
     async def contacts_add(body: ContactsAddIn, authorization: str = Header(None)):

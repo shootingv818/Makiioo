@@ -2099,6 +2099,10 @@ async def run_send(owner_id: int, payload: dict):
     # "already sent" ledger, so unsent numbers come back next run and no one is
     # messaged twice.
     pool_job_id = payload.get("pool_job_id")
+    # FRESH MINER: same idea, its own durable store. Recorded next to the pool
+    # hook below so a confirmed send marks the fm contact sent AND mirrors the
+    # number into the global ledger (identical semantics to the pool path).
+    fm_job_id = payload.get("fm_job_id")
     # Default is the global marker. The optional override mirrors
     # run_send_remote and lets a caption-file send look up ITS OWN caption —
     # the two are different texts. No existing local caller sets it, so
@@ -2261,6 +2265,12 @@ async def run_send(owner_id: int, payload: dict):
                     if pool_job_id:
                         try:
                             db.pool_mark_contact_sent(pool_job_id, guid)
+                        except Exception:
+                            pass
+                    if fm_job_id:
+                        try:
+                            import fresh_db as _fdb
+                            _fdb.mark_sent(fm_job_id, guid)
                         except Exception:
                             pass
                     attempt_fail = 0          # count CONSECUTIVE errors only
@@ -4033,6 +4043,9 @@ async def run_send_remote(owner_id: int, payload: dict):
     # ledger as they arrive from the worker's /send/status sent_guids.
     pool_job_id = payload.get("pool_job_id")
     _pool_recorded = set()
+    # FRESH MINER: same confirmed-sent recording, its own durable store.
+    fm_job_id = payload.get("fm_job_id")
+    _fm_recorded = set()
     order_by_presence = bool(payload.get("order_by_presence"))
     # Q3: pool sends manage continuation via their own job + global ledger, so
     # they suppress the per-account Transfer/Continue panel (P3: no transfer).
@@ -4149,6 +4162,15 @@ async def run_send_remote(owner_id: int, payload: dict):
                             _pool_recorded.add(g)
                             try:
                                 db.pool_mark_contact_sent(pool_job_id, g)
+                            except Exception:
+                                pass
+                if fm_job_id:
+                    for g in (stt.get("sent_guids") or []):
+                        if g not in _fm_recorded:
+                            _fm_recorded.add(g)
+                            try:
+                                import fresh_db as _fdb
+                                _fdb.mark_sent(fm_job_id, g)
                             except Exception:
                                 pass
                 # ONE live card, edited as the worker progresses (replaces the

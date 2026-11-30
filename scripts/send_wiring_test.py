@@ -188,6 +188,27 @@ def test_remote_path_can_switch_servers():
     ok("COOLDOWN" in r, "the old cooldown remains as the fallback")
 
 
+def test_fresh_miner_sent_recording_is_wired():
+    """Fresh Miner records confirmed sends through the SAME hook as Pool Brain.
+    The engine passes fm_job_id in the send payload; both send loops must read
+    it and mark the fresh contact sent, or sent-tracking silently never fires
+    (fm_contacts.sent stuck at 0, global ledger never mirrored)."""
+    for fname in ("run_send", "run_send_remote"):
+        b = _fn(SRC, fname)
+        ok('payload.get("fm_job_id")' in b,
+           f"{fname} reads fm_job_id from the payload")
+        ok("fresh_db" in b and "mark_sent" in b,
+           f"{fname} records the confirmed send into fresh_db")
+    # the engine must actually SET the key it relies on
+    eng = open(os.path.join(_ROOT, "rubika", "fresh_miner.py"),
+               encoding="utf-8").read()
+    ok('"fm_job_id": job_id' in eng,
+       "the engine passes fm_job_id into the send payload")
+    # remote confirmed-sends come from the worker's sent_guids, same as pool
+    rb = _fn(SRC, "run_send_remote")
+    ok("sent_guids" in rb, "remote recording uses the worker's sent_guids")
+
+
 def test_worker_reports_the_twoway_count():
     try:
         with open(os.path.join(_ROOT, "workers", "worker_api.py"),
@@ -237,6 +258,7 @@ def main():
     for fn in (test_live_card_is_sized_from_the_real_split,
                test_remote_path_can_switch_servers,
                test_worker_reports_the_twoway_count,
+               test_fresh_miner_sent_recording_is_wired,
                test_worker_source_is_surfaced,
                test_update_command_uses_the_configured_branch,
                test_phase_logic_removed, test_every_path_uses_send_order_directly,
