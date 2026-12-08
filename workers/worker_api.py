@@ -492,6 +492,14 @@ def _build_app():
                     "online_now": stats.get("online_now"),
                     "today_open": stats.get("today_open"),
                     "recently_hidden": stats.get("recently_hidden"),
+                    # two-way split + where it came from, so a worker account's
+                    # login card shows the same breakdown a local one does.
+                    "twoway": stats.get("twoway"),
+                    "oneway": stats.get("oneway"),
+                    "pv_chats": stats.get("pv_chats"),
+                    "chat_saved": stats.get("chat_saved"),
+                    "chat_only": stats.get("chat_only"),
+                    "self_unknown": stats.get("self_unknown"),
                     # v4: portable session values so the master can store the
                     # session and re-import it onto any worker WITHOUT a code.
                     "auth": getattr(client, "auth", None),
@@ -646,6 +654,7 @@ def _build_app():
         # send EXACTLY that list in the given order. Otherwise build the full
         # ordered list as before.
         _twoway_n = 0
+        _scan = None
         if getattr(body, "recipients", None):
             recipients = list(body.recipients)
             # POOL BRAIN (Q1/Q2): order this account's OWN slice by
@@ -670,6 +679,15 @@ def _build_app():
                 _twoway_n = int(_stats.get("twoway") or 0)
             except Exception:  # noqa: BLE001
                 _twoway_n = 0
+            # The scan breakdown for the master's CHECK card. Additive: an
+            # older master simply ignores the key. Only the few numbers the
+            # card renders are sent, not the whole stats dict.
+            try:
+                _scan = {k: _stats.get(k) for k in
+                         ("contacts", "pv_chats", "chat_saved", "chat_only",
+                          "twoway", "oneway", "excluded", "self_unknown")}
+            except Exception:  # noqa: BLE001
+                _scan = None
 
         # send method #5 (hidden sender): read the marked post once so each
         # recipient can get a NEW message instead of a forward. Only when the
@@ -708,7 +726,7 @@ def _build_app():
         # compute the remaining slice (guids[ok+fail:]) for a precise resume.
         return {"ok": True, "marker_found": True, "job_id": job_id,
                 "total": len(recipients), "guids": recipients,
-                "twoway": _twoway_n}
+                "twoway": _twoway_n, "scan": _scan}
 
     @app.get("/send/status/{job_id}")
     async def send_status(job_id: str, authorization: str = Header(None)):

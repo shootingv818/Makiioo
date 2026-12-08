@@ -28,6 +28,22 @@ _db.get_setting = lambda k, d=None: d
 _db.set_setting = lambda k, v: None
 sys.modules["db"] = _db
 
+# send_order.self_guid() asks the project's own rb.get_self_guid(). rubpy is not
+# installed in dev, so the real import raises and the helper returns "" — which
+# would make every chain test here pass for the WRONG reason (the chat-only half
+# silently disabled). Stub the I/O boundary instead, the way the rest of the
+# suite stubs rubpy, so the behaviour under test is the SERVER behaviour.
+ME = "u_me"                                  # this account's own guid
+_rbstub = types.ModuleType("rubika_client")
+
+
+async def _stub_self_guid(client):
+    return ME
+
+
+_rbstub.get_self_guid = _stub_self_guid
+sys.modules["rubika_client"] = _rbstub
+
 import send_order as so  # noqa: E402
 
 _passed = 0
@@ -260,7 +276,13 @@ def test_chat_scan_follows_every_page():
     eq(client.chat_calls, 2, "pagination followed the cursor to page 2")
     eq(order[0], "old_chat",
        f"a chat found on page 2 is still two-way and sent first (order={order})")
-    eq(stats["twoway"], 1, "the page-2 chat is counted as two-way")
+    # `someone_else` is a PV chat with nobody in the address book. It is now a
+    # recipient too (see the chat-only section below), so the two-way count is
+    # BOTH chats, not just the contact's one. It sorts after `old_chat` because
+    # a chat object carries no presence -> COLD, the tail of the two-way block.
+    eq(stats["twoway"], 2, "both PV chats are counted as two-way")
+    eq(stats["chat_only"], 1, "the chat with no contact is reported as such")
+    ok("someone_else" in order, f"and it is in the send list ({order})")
 
 
 # --------------------------------------------------------------------------- #
@@ -333,6 +355,196 @@ def test_wrapper_dict_does_not_blank_a_record():
     eq(so._name_of(Wrapped()), "R", "name read through original_update")
 
 
+# --------------------------------------------------------------------------- #
+# NEW: the people we CHAT with but never SAVED.
+#
+# The list used to be built from getContacts ALONE — chats only ever supplied
+# signals — so a real PV conversation with somebody who is not in the address
+# book was dropped from the run AND from every count on the card. By the
+# owner's own rule ("two-way = a chat exists, whoever wrote first") they are
+# two-way contacts and belong at the FRONT of the list.
+#
+# build() takes `self_guid` because Saved Messages is an ordinary `user` chat:
+# without it the account would message ITSELF first, on every run.
+# --------------------------------------------------------------------------- #
+def _mk_abs_chat(guid, *, name="", they_wrote=True, age=100, **extra):
+    """A PV chat carrying the peer's own user payload in `abs_object` — the
+    shape Rubika returns, and the field rubika_client._type_of() already reads.
+    """
+    ch = _mk_real_chat(guid, they_wrote=they_wrote, age=age, **extra)
+    ao = {"object_guid": guid, "type": "User"}
+    if name:
+        first, _, last = name.partition(" ")
+        ao["first_name"] = first
+        if last:
+            ao["last_name"] = last
+    ch["abs_object"] = ao
+    return ch
+
+
+def test_unsaved_chat_enters_the_list_as_two_way():
+    users = _mk_users([("saved_stranger", 5)])      # in the book, never chatted
+    chats = [_mk_abs_chat("unsaved_friend", name="Reza K", they_wrote=True)]
+    keep, stats = so.build(users, chats, self_guid=ME)
+    order = [r["guid"] for r in keep]
+    ok("unsaved_friend" in order,
+       f"a chat with someone not in the address book is a recipient ({order})")
+    eq(order[0], "unsaved_friend",
+       "they are two-way -> sent BEFORE the stranger seen 5s ago")
+    eq(stats["twoway"], 1, "counted as two-way")
+    eq(stats["chat_only"], 1, "reported as a not-saved chat")
+    eq(stats["contacts"], 1, "`contacts` still means the ADDRESS BOOK size")
+
+
+def test_unsaved_chat_name_comes_from_abs_object():
+    """A bare chat object renders a blank name (its name lives in abs_object),
+    which would show up as an empty row on every card and break personalised
+    text."""
+    keep, _ = so.build([], [_mk_abs_chat("g_named", name="Reza K")],
+                       self_guid=ME)
+    eq(keep[0]["name"], "Reza K", "the peer's name is read from abs_object")
+
+
+def test_self_chat_is_never_a_recipient():
+    chats = [_mk_abs_chat(ME, name="Me", they_wrote=False),
+             _mk_abs_chat("friend", they_wrote=True)]
+    keep, stats = so.build([], chats, self_guid=ME)
+    order = [r["guid"] for r in keep]
+    ok(ME not in order, f"the Saved-Messages chat is excluded ({order})")
+    eq(order, ["friend"], "only the real peer remains")
+    eq(stats["pv_chats"], 1, "the self chat is not counted as a PV chat")
+    eq(stats["chat_only"], 1, "only the friend counts as a not-saved chat")
+
+
+def test_no_duplicate_when_saved_and_chatting():
+    users = _mk_users([("both", 400)])
+    chats = [_mk_abs_chat("both", they_wrote=True, age=400)]
+    keep, stats = so.build(users, chats, self_guid=ME)
+    order = [r["guid"] for r in keep]
+    eq(order.count("both"), 1, "a saved contact who also has a chat appears ONCE")
+    eq(stats["chat_saved"], 1, "counted as a SAVED chat")
+    eq(stats["chat_only"], 0, "and NOT as a not-saved one")
+    eq(stats["twoway"], 1, "counted once as two-way")
+
+
+def test_scan_counts_add_up():
+    users = _mk_users([("s1", 10), ("s2", 20), ("c1", 30)])
+    chats = [_mk_abs_chat("c1", they_wrote=True),       # saved + chat
+             _mk_abs_chat("x1", they_wrote=True),       # chat only
+             _mk_abs_chat("x2", they_wrote=True)]       # chat only
+    keep, stats = so.build(users, chats, self_guid=ME)
+    eq(stats["contacts"], 3, "address book = 3")
+    eq(stats["pv_chats"], 3, "PV chats = 3")
+    eq(stats["chat_saved"], 1, "1 of those chats is with a saved contact")
+    eq(stats["chat_only"], 2, "2 are with people we never saved")
+    eq(stats["twoway"], 3, "two-way = every PV chat")
+    eq(stats["oneway"], 2, "one-way = the 2 saved contacts with no chat")
+    eq(stats["twoway"] + stats["oneway"], len(keep),
+       "two-way + one-way == the whole send list")
+    eq(stats["with_chat"], stats["twoway"],
+       "the card's chat number IS the two-way number")
+    eq(stats["sendable"], len(keep), "sendable matches the list length")
+
+
+def test_unsaved_chats_sit_at_the_tail_of_the_two_way_block():
+    """A chat object carries no presence, so these land in COLD — the END of
+    the two-way block, never ahead of a contact we can actually rank, and still
+    ahead of every stranger."""
+    users = _mk_users([("chat_seen_today", 300), ("stranger", 5)])
+    chats = [_mk_abs_chat("chat_seen_today", they_wrote=True, age=300),
+             _mk_abs_chat("unsaved", they_wrote=True)]
+    keep, _ = so.build(users, chats, self_guid=ME)
+    order = [r["guid"] for r in keep]
+    eq(order, ["chat_seen_today", "unsaved", "stranger"],
+       "ranked two-way -> unranked two-way -> stranger")
+
+
+def test_union_fails_closed_without_our_own_guid():
+    """If our own guid cannot be resolved, one of those chats could BE Saved
+    Messages — so no chat-only recipient is added at all, and the skip is
+    REPORTED on the card instead of happening silently."""
+    chats = [_mk_abs_chat("x1", they_wrote=True)]
+    keep, stats = so.build(_mk_users([("c", 10)]), chats)     # no self_guid
+    eq([r["guid"] for r in keep], ["c"], "no chat-only recipient is added")
+    eq(stats["chat_only"], 0, "none counted")
+    ok(stats["self_unknown"] is True, "and the card says so")
+
+
+def test_login_number_equals_live_card_bar():
+    """THE owner's reconciliation check, on the real chain.
+
+    The live send card sizes its two-way bar with
+    `sum(1 for g in recipients if g in twoway_guids(client))` (bot.py), while
+    the login/check card prints `stats["twoway"]`. Two different code paths
+    over the same data, so they are asserted EQUAL here — including the self
+    chat, which has to be absent from both or the numbers differ by one.
+    """
+    import asyncio
+    users = _mk_users([("s1", 10), ("c1", 30)])
+    chats = [_mk_abs_chat("c1", they_wrote=True),
+             _mk_abs_chat("x1", they_wrote=True),
+             _mk_abs_chat(ME, they_wrote=False)]          # Saved Messages
+    loop = asyncio.new_event_loop()
+    try:
+        ordered, stats = loop.run_until_complete(
+            so.ordered_recipients(_paged_client([users], [chats])))
+        tw_set = loop.run_until_complete(
+            so.twoway_guids(_paged_client([users], [chats])))
+    finally:
+        loop.close()
+    guids = [r["guid"] for r in ordered]
+    bar = sum(1 for g in guids if g in tw_set)
+    eq(stats["twoway"], bar, "stats['twoway'] == the live card's two-way bar")
+    eq(stats["with_chat"], bar, "the card's chat number matches the bar too")
+    eq(bar, 2, "and the number itself is right (c1 + x1)")
+    ok(ME not in tw_set, "the self chat is out of the two-way set")
+    ok(ME not in guids, "and out of the recipient list")
+    eq(set(guids[:2]), {"c1", "x1"}, "both two-way contacts lead the list")
+
+
+# --------------------------------------------------------------------------- #
+# The CHECK card the owner reads. Pure renderer, so it is asserted directly.
+# --------------------------------------------------------------------------- #
+def test_check_card_reports_a_match_and_a_gap():
+    sys.path.insert(0, os.path.join(_ROOT, "rubika"))
+    import send_live as sl
+    scan = {"contacts": 543, "pv_chats": 84, "chat_saved": 71,
+            "chat_only": 13, "twoway": 84, "oneway": 472, "excluded": 5}
+    good = sl.scan_card(phone="98912", tag="W4", worker_tag="w4",
+                        worker_ip="1.2.3.4", recipients=556,
+                        twoway_in_list=84, pv_chats=84, scan=scan,
+                        clock="now")
+    ok("✅ they match" in good, "a complete list reports a match")
+    ok("13   <- newly included" in good, "the not-saved count is shown")
+    ok("Address book      : 543" in good, "the address book row is shown")
+    ok(good.startswith("| 🔍 - #send_check"), "project card shell is used")
+
+    bad = sl.scan_card(phone="98912", tag="", worker_tag="", worker_ip="",
+                       recipients=500, twoway_in_list=70, pv_chats=84,
+                       scan=scan, clock="now")
+    ok("Gap               : 14" in bad and "⚠" in bad,
+       "a missing chat is reported as a gap, not hidden")
+
+    part = sl.scan_card(phone="98912", tag="", worker_tag="", worker_ip="",
+                        recipients=100, twoway_in_list=10, pv_chats=84,
+                        scan=None, full_scan=False, clock="now")
+    ok("expected" in part, "a resume's partial list is labelled, not flagged")
+    ok("Address book" not in part,
+       "no address-book breakdown is faked when the scan did not run")
+
+    blind = sl.scan_card(phone="98912", tag="", worker_tag="", worker_ip="",
+                         recipients=10, twoway_in_list=0, pv_chats=None,
+                         scan=None, clock="now")
+    ok("-   (chat scan unavailable)" in blind,
+       "an unavailable scan renders '-', never a misleading 0")
+
+    warn = sl.scan_card(phone="98912", tag="", worker_tag="", worker_ip="",
+                        recipients=10, twoway_in_list=0, pv_chats=0,
+                        scan={"self_unknown": True, "chat_only": 0},
+                        clock="now")
+    ok("Own guid" in warn, "the fail-closed case is visible on the card")
+
+
 def main():
     if "--selftest" not in sys.argv:
         print("usage: send_realorder_test.py --selftest")
@@ -348,7 +560,16 @@ def main():
                test_guid_shapes_all_resolve,
                test_chat_with_guid_key_is_two_way,
                test_chat_type_precedence_matches_original,
-               test_wrapper_dict_does_not_blank_a_record):
+               test_wrapper_dict_does_not_blank_a_record,
+               test_unsaved_chat_enters_the_list_as_two_way,
+               test_unsaved_chat_name_comes_from_abs_object,
+               test_self_chat_is_never_a_recipient,
+               test_no_duplicate_when_saved_and_chatting,
+               test_scan_counts_add_up,
+               test_unsaved_chats_sit_at_the_tail_of_the_two_way_block,
+               test_union_fails_closed_without_our_own_guid,
+               test_login_number_equals_live_card_bar,
+               test_check_card_reports_a_match_and_a_gap):
         try:
             fn()
         except Exception as e:  # noqa: BLE001

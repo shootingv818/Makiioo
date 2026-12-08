@@ -217,6 +217,24 @@ def live_begin(account_id: int, phone: str, *, total_oneway: int,
                   "worker_ip": worker_ip, "last_edit": 0.0, "dirty": True}
 
 
+async def post_scan_check(bot, account_id: int, phone: str, *, tag: str = "",
+                          worker_tag: str = "", worker_ip: str = "",
+                          recipients: int = 0, twoway_in_list: int = 0,
+                          pv_chats=None, scan=None,
+                          full_scan: bool = True) -> None:
+    """Post the owner's two-way CHECK card, once per run, next to the live card.
+
+    Thin by design, like the rest of this module: the numbers are handed in by
+    the caller (which already has them for the live card's two bars) and the
+    rendering is send_live's. Never raises — a failed check card must not stop
+    a send.
+    """
+    await _safe_log(bot, sl.scan_card(
+        phone=phone, tag=tag, worker_tag=worker_tag, worker_ip=worker_ip,
+        recipients=recipients, twoway_in_list=twoway_in_list,
+        pv_chats=pv_chats, scan=scan, full_scan=full_scan, clock=bot.now()))
+
+
 def live_state(account_id: int):
     rec = _live.get(int(account_id))
     return rec["state"] if rec else None

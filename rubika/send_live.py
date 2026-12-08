@@ -112,6 +112,85 @@ def render_live(*, phone: str, tag: str, worker_tag: str, worker_ip: str,
     return out[:TG_LIMIT]
 
 
+def scan_card(*, phone: str, tag: str, worker_tag: str, worker_ip: str,
+              recipients: int, twoway_in_list: int, pv_chats=None,
+              scan: dict | None = None, full_scan: bool = True,
+              clock: str) -> str:
+    """The owner's CHECK card: does the two-way number the scan found match the
+    two-way block this run is actually about to send?
+
+    Posted once per run from the same place the live card sizes its two bars,
+    so both numbers come from the SAME data and can be compared by eye. A value
+    we were not given renders as "-", never a misleading 0 — the same
+    convention the login card uses.
+
+    `full_scan=False` means the run was handed an EXPLICIT list (a resume or a
+    worker transfer keeps its frozen list), so a gap is expected and is
+    labelled as such instead of being reported as a mismatch.
+    """
+    scan = scan or {}
+
+    def _g(key):
+        v = scan.get(key)
+        return "-" if v is None else v
+
+    n_list = max(0, int(recipients or 0))
+    n_two = max(0, min(int(twoway_in_list or 0), n_list))
+    n_one = n_list - n_two
+
+    rows = [
+        "| 🔍 - #send_check",
+        LINE,
+        "--| TWO-WAY CHECK",
+        f"• Account : {phone}  {('#' + tag) if tag else ''}".rstrip(),
+        f"• Worker  : {worker_tag or 'local'}"
+        + (f" · {worker_ip}" if worker_ip else ""),
+        LINE,
+    ]
+
+    if pv_chats is None:
+        rows.append("• PV chats found    : -   (chat scan unavailable)")
+    else:
+        found = max(0, int(pv_chats))
+        rows.append(f"• PV chats found    : {found}   <- real two-way")
+        rows.append(f"• In this send list : {n_two}")
+        gap = found - n_two
+        if not full_scan:
+            rows.append(f"• Gap               : {gap}"
+                        "   (partial list — expected)")
+        elif gap == 0:
+            rows.append("• Gap               : 0   ✅ they match")
+        else:
+            rows.append(f"• Gap               : {gap}"
+                        "   ⚠ some chats are NOT in the list")
+
+    rows += [
+        LINE,
+        f"• Recipients  : {n_list}",
+        f"• {IC_TWOWAY} Two-way  : {n_two}   -> sent FIRST",
+        f"• {IC_ONEWAY} One-way  : {n_one}",
+    ]
+
+    # The breakdown only exists for a full scan (it comes from send_order's
+    # stats), so it is omitted rather than faked on a resume.
+    if scan:
+        rows += [
+            LINE,
+            f"• Address book      : {_g('contacts')}",
+            f"• Chats saved       : {_g('chat_saved')}",
+            f"• Chats NOT saved   : {_g('chat_only')}   <- newly included",
+        ]
+        if scan.get("self_unknown"):
+            rows.append("• ⚠ Own guid        : unresolved -> not-saved "
+                        "chats skipped")
+        if scan.get("excluded"):
+            rows.append(f"• Dropped           : {_g('excluded')}"
+                        "   (deleted / suspended)")
+
+    rows += [LINE, f"🕒 {clock}", "--| 🌍 - engine : send"]
+    return "\n".join(rows)[:TG_LIMIT]
+
+
 def switch_card(*, n: int, total: int, phone: str, reason: str,
                 from_tag: str, from_ip: str, to_tag: str, to_ip: str,
                 resume_at: int, clock: str) -> str:

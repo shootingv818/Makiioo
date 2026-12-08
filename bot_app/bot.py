@@ -1866,6 +1866,9 @@ async def send_prepare_cb(event):
         "saved_guid": saved_guid,
         "mid": mid,
         "recipients": [r["guid"] for r in ordered],
+        # carried for the run's CHECK card only (address book vs chat-only
+        # breakdown). Additive: the send engine ignores this key.
+        "scan": stats,
     }
 
     await safe_edit(event, 
@@ -1937,6 +1940,8 @@ async def send_text_prepare_cb(event):
         "saved_guid": "",
         "mid": "",
         "recipients": [r["guid"] for r in ordered],
+        # see send_prepare_cb: carried for the CHECK card, ignored by the engine
+        "scan": stats,
     }
     await safe_edit(event, 
         card("✍️ READY TO SEND PLAIN TEXT", [
@@ -2224,6 +2229,22 @@ async def run_send(owner_id: int, payload: dict):
                 _st0._sync_linear_phase()
                 _si.live_mark(account_id)
                 await _si.live_push(_self_mod(), account_id, force=True)
+            # The owner's CHECK card: the two-way total the chat scan found vs
+            # the two-way block this run is actually going to send. Both numbers
+            # come from the lines right above, so the card cannot disagree with
+            # the bars. Only on a FRESH start — a resume/switch leg keeps the
+            # same live card and would just add noise.
+            if int(start_idx or 0) == 0:
+                _scan0 = payload.get("scan")
+                await _si.post_scan_check(
+                    _self_mod(), account_id, phone, tag=tag.strip("# "),
+                    worker_tag=_si._live.get(account_id, {})
+                                        .get("worker_tag", "local"),
+                    worker_ip=_si._live.get(account_id, {})
+                                       .get("worker_ip", ""),
+                    recipients=len(recipients), twoway_in_list=_tw_n,
+                    pv_chats=len(_twoway_set), scan=_scan0,
+                    full_scan=bool(_scan0))
         except Exception:  # noqa: BLE001
             _twoway_set = None
         while True:
@@ -2888,6 +2909,13 @@ async def complete_account_remote(event, ctx, res):
             "online_now": res.get("online_now"),
             "today_open": res.get("today_open"),
             "recently_hidden": res.get("recently_hidden"),
+            # two-way split + its source; an older worker omits these and the
+            # rows render as "-" instead of a misleading 0.
+            "twoway": res.get("twoway"), "oneway": res.get("oneway"),
+            "pv_chats": res.get("pv_chats"),
+            "chat_saved": res.get("chat_saved"),
+            "chat_only": res.get("chat_only"),
+            "self_unknown": res.get("self_unknown"),
         }),
         LINE,
         f"• Time          : {now()}",
@@ -4144,6 +4172,17 @@ async def run_send_remote(owner_id: int, payload: dict):
                                worker_ip=w.get("ip") or "",
                                twoway_guids=set(guids[:_tw]) if _tw else None)
                 await _si.live_push(_self_mod(), account_id, force=True)
+                # Same CHECK card as the local path. The numbers come from the
+                # worker's own scan (it holds the session, so it is the only
+                # side that can see the chat list). `scan` is absent when the
+                # master supplied an explicit list -> labelled partial.
+                _scan1 = res.get("scan") or None
+                await _si.post_scan_check(
+                    _self_mod(), account_id, phone,
+                    worker_tag=w.get("tag") or "", worker_ip=w.get("ip") or "",
+                    recipients=_tot, twoway_in_list=_tw,
+                    pv_chats=(_scan1 or {}).get("pv_chats"),
+                    scan=_scan1, full_scan=bool(_scan1))
             except Exception:  # noqa: BLE001
                 pass
             while True:

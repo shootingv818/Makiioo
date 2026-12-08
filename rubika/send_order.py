@@ -435,19 +435,61 @@ def classify(user, sig: dict | None) -> dict:
     }
 
 
-def build(users, chats, strategy: str | None = None, groups: int = 0):
-    """PURE core. Returns (ordered_records, stats)."""
+def build(users, chats, strategy: str | None = None, groups: int = 0,
+          self_guid: str = ""):
+    """PURE core. Returns (ordered_records, stats).
+
+    `self_guid` enables the chat-only half of the list (see below). It is a
+    plain argument so this core stays pure and the guard is testable.
+    """
     strategy = strategy if strategy in STRATEGIES else get_strategy()
+    me = str(self_guid or "")
     sigs = {}
+    abs_of = {}
     for ch in chats or []:
         s = chat_signals(ch)
-        if s["guid"] and s["type"] in ("user", ""):
+        if s["guid"] and s["type"] in ("user", "") and s["guid"] != me:
             sigs[s["guid"]] = s
+            # A chat's `abs_object` IS the user payload of that chat — the same
+            # field rubika_client._type_of() already reads. Kept here so a PV
+            # chat whose peer is in no address book can be scored by the
+            # EXISTING classify(), with no second decoder written for it.
+            ao = _d(ch).get("abs_object")
+            if isinstance(ao, dict) and ao:
+                abs_of[s["guid"]] = ao
 
     recs = []
     for u in users or []:
         if _guid_of(u):
             recs.append(classify(u, sigs.get(_guid_of(u))))
+    n_contacts = len(recs)                  # the ADDRESS BOOK count
+    known = {r["guid"] for r in recs}
+    n_chat_saved = len(set(sigs) & known)
+
+    # ---- chat-only recipients (the owner's missing people) --------------- #
+    # Until now the list was built from contacts ALONE and chats only supplied
+    # signals, so somebody we actually talk to but never saved was dropped
+    # from the run and from every count. By the owner's own rule ("two-way = a
+    # chat exists, whoever wrote first") they are two-way and belong at the
+    # FRONT, so they go through the SAME classify() and the SAME sort key.
+    #
+    # Gated on knowing our own guid ON PURPOSE: the Saved-Messages chat is a
+    # `user` chat like any other, so without that guid the account would make
+    # itself its own first recipient. Failing CLOSED (no chat-only recipients)
+    # is the safe direction, and `stats["self_unknown"]` reports it instead of
+    # degrading silently.
+    #
+    # HONEST LIMIT: the two hard drops (is_deleted, warning_info) live on the
+    # CONTACT object, so they only fire here if Rubika puts them in the chat's
+    # abs_object — unverified. If it does not, a deleted/suspended peer stays
+    # in the list and the send to them simply fails and is logged. That is the
+    # project's existing policy (see the HARD drops note in classify() and
+    # commit d31d644), not a new one, so no new filter is invented here.
+    for g, sig in (sigs.items() if me else ()):
+        if g in known:
+            continue
+        recs.append(classify(abs_of.get(g) or {"object_guid": g}, sig))
+    n_chat_only = len(recs) - n_contacts
 
     keep = [r for r in recs if not r["excluded"]]
     dropped = [r for r in recs if r["excluded"]]
@@ -475,9 +517,20 @@ def build(users, chats, strategy: str | None = None, groups: int = 0):
 
     stats = {
         # ---- ORIGINAL keys: every existing caller depends on these ----
-        "contacts": len(recs),
+        # `contacts` stays the ADDRESS BOOK size (counted before the chat-only
+        # half was appended) — otherwise the login card's "Contacts" row would
+        # silently start reporting people who are not in the address book.
+        "contacts": n_contacts,
         "groups": groups,
+        # Now the FULL two-way count: every PV chat we can see, saved or not.
+        # It used to be the intersection with the address book, which hid the
+        # gap this update closes.
         "with_chat": len(set(sigs) & {r["guid"] for r in recs}),
+        # ---- scan transparency: how the two-way block was assembled ----
+        "pv_chats": len(sigs),
+        "chat_saved": n_chat_saved,
+        "chat_only": n_chat_only,
+        "self_unknown": not me,
         # ---- added ----
         "strategy": strategy,
         "sendable": len(keep),
@@ -534,6 +587,23 @@ async def _fetch(client, what: str):
     return out
 
 
+async def self_guid(client) -> str:
+    """Our OWN guid, through the project's existing helper.
+
+    `rb.get_self_guid()` is the idiom the rest of the project already uses on
+    exactly this client in exactly this run (caption_file.py:200,
+    copy_send.py:59, login_code.py:124, features.py:120), so nothing new is
+    introduced here. Needed because the Saved-Messages chat is an ordinary
+    `user` chat: without this the account would be its own first recipient.
+    Guarded — "" on any failure, which makes build() skip the chat-only half.
+    """
+    try:
+        import rubika_client as rb
+        return str(await rb.get_self_guid(client) or "")
+    except Exception:  # noqa: BLE001
+        return ""
+
+
 async def ordered_recipients(client, strategy: str | None = None):
     """DROP-IN replacement for rubika_client.get_ordered_recipients().
 
@@ -545,7 +615,8 @@ async def ordered_recipients(client, strategy: str | None = None):
     groups = sum(1 for c in chats
                  if str((_d(c).get("abs_object") or {}).get("type")
                         or _d(c).get("type") or "").lower() == "group")
-    keep, stats = build(users, chats, strategy, groups=groups)
+    keep, stats = build(users, chats, strategy, groups=groups,
+                        self_guid=await self_guid(client))
     return [{"guid": r["guid"], "name": r["name"]} for r in keep], stats
 
 
@@ -557,11 +628,16 @@ async def twoway_guids(client) -> set:
     at the start of a send. The live card uses it to tally each result in the
     right block; a count alone would drift after a resume or a server switch,
     because the cursor restarts while the recipient list does not.
+
+    The self chat is excluded with the SAME guard build() uses, so this set and
+    stats["with_chat"] are the same number. Without that the login card and the
+    live card's two-way bar would disagree by exactly one (Saved Messages).
     """
+    me = await self_guid(client)
     out = set()
     for ch in await _fetch(client, "chats"):
         s = chat_signals(ch)
-        if s["guid"] and s["type"] in ("user", ""):
+        if s["guid"] and s["type"] in ("user", "") and s["guid"] != me:
             out.add(s["guid"])
     return out
 
@@ -631,6 +707,14 @@ def summary_rows(stats: dict) -> list:
     if stats.get("twoway") is not None:
         rows.append(f"• Two-way (PV)  : {g('twoway')}   -> sent FIRST")
         rows.append(f"• One-way       : {g('oneway')}")
+    # WHERE the two-way block came from. `not saved` is the half that used to
+    # be dropped from every run and every count, so this row is how the owner
+    # verifies the update at all.
+    if stats.get("pv_chats") is not None:
+        rows.append(f"• PV chats      : {g('pv_chats')}"
+                    f"   ({g('chat_saved')} saved + {g('chat_only')} not saved)")
+    if stats.get("self_unknown"):
+        rows.append("• ⚠ Own guid    : unresolved -> not-saved chats skipped")
     if stats.get("twoway_recent") is not None:
         rows.append(f"• Two-way Fresh : {g('twoway_recent')}")
     rows += [
