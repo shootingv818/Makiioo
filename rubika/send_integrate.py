@@ -176,8 +176,17 @@ async def report_switch_result(bot, account_id: int, phone: str, *,
 # --------------------------------------------------------------------------- #
 def live_begin(account_id: int, phone: str, *, total_oneway: int,
                total_twoway: int, worker_tag: str, worker_ip: str,
-               tag: str = "", twoway_guids=None) -> None:
+               tag: str = "", twoway_guids=None, fresh: bool = False) -> None:
     aid = int(account_id)
+    # ORPHAN GUARD. The card below is continued across a server switch, and
+    # live_finish() is deliberately NOT called on the leg that handed its work
+    # over — so an entry can survive if that successor never started (a dead
+    # session, a marker that vanished, "nothing to continue"). A BRAND-NEW send
+    # must never inherit it: `fresh` drops the stale entry, which costs one
+    # abandoned log message, instead of reporting the new run with the old
+    # run's counters. Only a resume/switch leg passes fresh=False.
+    if fresh:
+        _live.pop(aid, None)
     # LINEAR: the engine sends ONE list, two-way block first. The card only
     # labels and counts it, so the two blocks must be sized honestly here —
     # passing total_oneway=0 is what made every one-way send show up as

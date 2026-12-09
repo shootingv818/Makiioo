@@ -2161,7 +2161,12 @@ async def run_send(owner_id: int, payload: dict):
         _acc_now = db.get_account(account_id)
         _wtag, _wip = _si.srot.current_server(_acc_now)
         _si.live_begin(account_id, phone, total_oneway=0, total_twoway=total,
-                       worker_tag=_wtag, worker_ip=_wip, tag=tag.strip("# "))
+                       worker_tag=_wtag, worker_ip=_wip, tag=tag.strip("# "),
+                       # a resume / post-switch leg INHERITS the open card so
+                       # the final totals span the whole run; a brand-new send
+                       # never inherits one (see live_begin's orphan guard).
+                       fresh=not (payload.get("resume")
+                                  or payload.get("is_resume")))
         await _si.live_push(_self_mod(), account_id, force=True)
     except Exception:  # noqa: BLE001
         pass
@@ -2431,11 +2436,18 @@ async def run_send(owner_id: int, payload: dict):
 
     # final edit of the live card + the per-phase / per-server summary, before
     # the stop/finish cards so the log reads in the right order.
-    try:
-        import send_integrate as _si
-        await _si.live_finish(_self_mod(), account_id)
-    except Exception:  # noqa: BLE001
-        pass
+    #
+    # NOT on a leg that handed its work to a successor: live_finish() POPS the
+    # live state, so closing the card here destroyed the per-server tally
+    # mid-run, left the resumed leg with no state (every record_ok silently
+    # dropped) and meant the LAST leg could post no final card at all. The
+    # successor inherits the card and the final totals then cover the whole run.
+    if reason != _SWITCHED_REASON:
+        try:
+            import send_integrate as _si
+            await _si.live_finish(_self_mod(), account_id)
+        except Exception:  # noqa: BLE001
+            pass
 
     dur = str(datetime.now() - started).split(".")[0]
     pending_send.pop(owner_id, None)
@@ -4170,7 +4182,9 @@ async def run_send_remote(owner_id: int, payload: dict):
                                total_twoway=_tw,
                                worker_tag=w.get("tag") or "",
                                worker_ip=w.get("ip") or "",
-                               twoway_guids=set(guids[:_tw]) if _tw else None)
+                               twoway_guids=set(guids[:_tw]) if _tw else None,
+                               fresh=not (payload.get("resume")
+                                          or payload.get("is_resume")))
                 await _si.live_push(_self_mod(), account_id, force=True)
                 # Same CHECK card as the local path. The numbers come from the
                 # worker's own scan (it holds the session, so it is the only
@@ -4317,12 +4331,14 @@ async def run_send_remote(owner_id: int, payload: dict):
     pending_send.pop(owner_id, None)
     is_owner_user = owner_id == config.OWNER_ID
 
-    # final edit of the live card + per-server summary (same as the local path)
-    try:
-        import send_integrate as _si
-        await _si.live_finish(_self_mod(), account_id)
-    except Exception:  # noqa: BLE001
-        pass
+    # final edit of the live card + per-server summary (same as the local path).
+    # Skipped when this leg handed its work to a successor — see run_send.
+    if reason != _SWITCHED_REASON:
+        try:
+            import send_integrate as _si
+            await _si.live_finish(_self_mod(), account_id)
+        except Exception:  # noqa: BLE001
+            pass
 
     if reason:
         await log(card("🔁 RESUME STOPPED ⛔" if is_resume else "⛔ SEND STOPPED", [
@@ -7087,6 +7103,10 @@ async def _do_resume(owner_id: int, account_id: int):
             "tag": p.get("tag") or "",
             # keep the original method: text stays text, never reverts to marker
             "mode": _rmode, "text": _rtext,
+            # this leg CONTINUES an open run (a server switch or a manual
+            # resume), so it inherits the live card instead of starting a new
+            # one — that is what makes the final card cover the whole run.
+            "resume": True,
         }
         try:
             await bot.send_message(owner_id,
@@ -7114,6 +7134,7 @@ async def _do_resume(owner_id: int, account_id: int):
             "recipients": recips, "is_resume": True,
             # keep the original method on the new worker (text stays text)
             "mode": _rmode, "text": _rtext,
+            "resume": True,          # continues the open run's live card
         }))
         return
 
@@ -7156,6 +7177,7 @@ async def _do_resume(owner_id: int, account_id: int):
             "saved_guid": saved_guid, "mid": mid,
             "recipients": recips, "base_ok": int(p.get("base_ok") or 0),
             "tag": p.get("tag") or "", "mode": "marker",
+            "resume": True,          # continues the open run's live card
         }))
         return
 

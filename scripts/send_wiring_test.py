@@ -291,6 +291,54 @@ def test_update_command_uses_the_configured_branch():
     ok("config.GIT_BRANCH" in b, "that branch comes from config.GIT_BRANCH")
 
 
+# --------------------------------------------------------------------------- #
+# The final report must span the WHOLE run, switches included.
+#
+# live_finish() POPS the live state. It used to run at the end of every leg,
+# including the leg that handed its work to a successor, which destroyed the
+# per-server tally mid-run, left the resumed leg stateless (record_ok silently
+# dropped) and meant the last leg posted no final card at all.
+# --------------------------------------------------------------------------- #
+def test_a_handover_leg_does_not_close_the_card():
+    for fname in ("run_send", "run_send_remote"):
+        b = _fn(SRC, fname)
+        ok("if reason != _SWITCHED_REASON:" in b,
+           f"{fname} skips live_finish on a handover")
+        # and the guard must actually wrap the CALL, not just sit near it.
+        # Matched on the qualified call so a mention in a comment cannot
+        # satisfy this (the first version of this check did exactly that).
+        i_guard = b.find("if reason != _SWITCHED_REASON:")
+        i_fin = b.find("_si.live_finish(")
+        ok(0 <= i_guard < i_fin,
+           f"{fname}: the guard precedes the live_finish call, so it wraps it")
+
+
+def test_only_a_continuation_inherits_the_card():
+    """The orphan guard: a brand-new send must never continue a card left open
+    by a handover whose successor never started."""
+    for fname in ("run_send", "run_send_remote"):
+        b = _fn(SRC, fname)
+        ok("fresh=not (payload.get(\"resume\")" in b,
+           f"{fname} tells live_begin whether this run is fresh")
+    r = _fn(SRC, "_do_resume")
+    eq(r.count('"resume": True'), 3,
+       "all three precise-resume payloads are marked as continuations")
+    import send_integrate as _si
+    import inspect
+    src = inspect.getsource(_si.live_begin)
+    ok("fresh" in src and "_live.pop(aid, None)" in src,
+       "live_begin drops a stale entry when the run is fresh")
+
+
+def test_final_card_adds_up_the_servers():
+    import send_live as _sl
+    import inspect
+    src = inspect.getsource(_sl.final_card)
+    ok("per_worker" in src, "the final card reads the per-server tally")
+    ok("w_sent if servers else" in src,
+       "the headline total is the SUM of the servers, with a bucket fallback")
+
+
 def main():
     if "--selftest" not in sys.argv:
         print("usage: send_wiring_test.py --selftest")
@@ -306,6 +354,9 @@ def main():
                test_send_order_has_chat_first, test_server_switch_wired,
                test_switch_after_max_errors, test_rotation_budget_setting,
                test_no_more_fifty_message_spam,
+               test_a_handover_leg_does_not_close_the_card,
+               test_only_a_continuation_inherits_the_card,
+               test_final_card_adds_up_the_servers,
                ):
         try:
             fn()

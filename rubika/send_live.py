@@ -51,10 +51,23 @@ def render_live(*, phone: str, tag: str, worker_tag: str, worker_ip: str,
     # Never render a 0 denominator while there IS progress: that produced the
     # nonsensical "620/0" bar. Fall back to the whole known list, then to the
     # work actually done.
+    # Never report LESS than the servers have actually tallied. On a remote leg
+    # live_sync_remote ASSIGNS the phase buckets from that worker's own job, so
+    # after a server switch the buckets describe the LAST leg while per_worker
+    # still holds every leg. Taking the larger of the two keeps this card's
+    # total equal to the final card's instead of two adjacent messages
+    # disagreeing. The two per-block bars below are deliberately left alone:
+    # they describe the leg this card is currently on, and the Worker line says
+    # which one that is.
+    _w = (state.per_worker or {}).values()
+    t_sent = max(state.total_sent(), sum(int(v.get("sent") or 0) for v in _w))
+    t_fail = max(state.total_fail(), sum(int(v.get("fail") or 0) for v in _w))
+    t_done = max(state.cursor, t_sent + t_fail)
+
     q_total = len(state.queue())
     if q_total <= 0:
         q_total = max(len(state.one_way) + len(state.two_way),
-                      state.total_sent() + state.total_fail(), state.cursor)
+                      t_sent + t_fail, state.cursor)
     head = "LIVE" if not stopped else "STOPPED"
 
     # ---- ONE progress bar PER BLOCK, each with its own count ------------ #
@@ -102,8 +115,8 @@ def render_live(*, phone: str, tag: str, worker_tag: str, worker_ip: str,
         two_line,
         one_line,
         LINE,
-        f"• Total    {_bar(state.cursor, q_total)} {state.cursor}/{q_total}"
-        f" · {state.total_sent()} ok · {state.total_fail()} fail",
+        f"• Total    {_bar(t_done, q_total)} {t_done}/{q_total}"
+        f" · {t_sent} ok · {t_fail} fail",
         f"• Server  : {state.switches}/{state.max_switches} switches",
         LINE,
         "--| 🌍 - engine : send",
@@ -245,28 +258,57 @@ def switch_failed_card(*, n: int, total: int, phone: str, error: str,
 
 def final_card(*, phone: str, state: sp.PhaseState, elapsed: int,
                clock: str) -> str:
-    """End-of-run summary: per-phase, per-worker, and which IP did best — the
-    data that answers 'is the limit per-IP or per-account?' over time."""
+    """End-of-run summary for the WHOLE run, including every server switch.
+
+    The headline total is the SUM OF THE SERVERS, not the phase buckets. Why:
+    on a remote leg `live_sync_remote` ASSIGNS the phase buckets from that
+    worker's own job status, so after a switch those buckets hold the LAST
+    leg's numbers only. `per_worker` does not have that problem — a switch
+    always moves to an UNTRIED server, so each leg tallies under its own tag
+    and the per-server numbers accumulate across the run. Adding them up is
+    therefore the only honest total, and it is what the owner asked for: sum
+    every worker that sent.
+    """
     one = state.stats[sp.PHASE_ONEWAY]
     two = state.stats[sp.PHASE_TWOWAY]
+    servers = state.per_worker or {}
+    w_sent = sum(int(v.get("sent") or 0) for v in servers.values())
+    w_fail = sum(int(v.get("fail") or 0) for v in servers.values())
+    # A single-server run has identical numbers either way; the phase buckets
+    # remain the fallback when no per-server tally was ever recorded.
+    t_sent = w_sent if servers else state.total_sent()
+    t_fail = w_fail if servers else state.total_fail()
     rows = [
         "| 🏁 - #send_done",
         LINE,
         f"• Account : {phone}",
         f"• Ran     : {_elapsed(elapsed)}",
-        f"• Sent    : {state.total_sent()} · Fail {state.total_fail()}",
-        f"• One-way : {one['sent']} sent · {one['fail']} fail",
-        f"• Two-way : {two['sent']} sent · {two['fail']} fail",
+        f"• Sent    : {t_sent} · Fail {t_fail}",
+    ]
+    # The one-way / two-way split is only trustworthy while the buckets still
+    # add up to the real total. After a switch they describe the last leg, so
+    # say "-" instead of printing a number that contradicts the line above.
+    if state.total_sent() + state.total_fail() == t_sent + t_fail:
+        rows += [
+            f"• One-way : {one['sent']} sent · {one['fail']} fail",
+            f"• Two-way : {two['sent']} sent · {two['fail']} fail",
+        ]
+    else:
+        rows.append("• Split   : -   (multi-server run, see per server below)")
+    rows += [
         f"• Switches: {state.switches}/{state.max_switches}",
         LINE,
-        "--| per server",
+        f"--| per server ({len(servers)})",
     ]
     best, best_n = None, -1
-    for tag, v in state.per_worker.items():
-        rows.append(f"• {tag} : {v['sent']} ok · {v['fail']} fail")
-        if v["sent"] > best_n:
-            best, best_n = tag, v["sent"]
-    if best and len(state.per_worker) > 1:
+    for tag, v in servers.items():
+        s_ok, s_fail = int(v.get("sent") or 0), int(v.get("fail") or 0)
+        rows.append(f"• {tag} : {s_ok} ok · {s_fail} fail")
+        if s_ok > best_n:
+            best, best_n = tag, s_ok
+    if not servers:
+        rows.append("• -   (no per-server tally was recorded)")
+    if best and len(servers) > 1:
         rows.append(f"• Best    : {best} ({best_n} ok)")
     rows += [LINE, f"🕒 {clock}"]
     return "\n".join(rows)[:TG_LIMIT]

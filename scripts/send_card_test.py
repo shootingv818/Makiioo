@@ -270,6 +270,144 @@ def test_legacy_phase_machine_untouched():
     eq(st.phase, sp.PHASE_ONEWAY, "legacy: the phase does NOT auto-advance")
 
 
+# --------------------------------------------------------------------------- #
+# THE FINAL REPORT across server switches.
+#
+# The owner's complaint: "after all the workers finished, no end report — three
+# switches happened". live_finish() POPS the live state, and it was called at
+# the end of EVERY leg, including the leg that handed its work to a successor.
+# So the per-server tally was destroyed mid-run, the resumed leg ran with no
+# state at all (every record_ok silently dropped) and the LAST leg could post
+# no final card. The fix keeps the state alive for the successor, and the final
+# card totals the SERVERS — which is what the owner asked for.
+# --------------------------------------------------------------------------- #
+def _final(st, **kw):
+    args = dict(phone="989122599264", state=st, elapsed=3600,
+                clock="2026-12-10 01:28:10")
+    args.update(kw)
+    return sl.final_card(**args)
+
+
+def _three_leg_run():
+    """One run over three servers: 40 ok / 2 fail, then 30/3, then 20/1.
+
+    Leg 1 and 2 are REMOTE, so each one's live_sync_remote ASSIGNS the phase
+    buckets from its own job — exactly the overwrite that made a naive total
+    report only the last leg.
+    """
+    si._live.clear()
+    si.live_begin(21, "989122599264", total_oneway=ONEWAY_N,
+                  total_twoway=TWOWAY_N, worker_tag="#W4_211",
+                  worker_ip="1.1.1.1", fresh=True)
+    si._live[21]["msg_id"] = 111          # the card was really posted
+    si.live_sync_remote(21, worker_tag="#W4_211", total_ok=40, total_fail=2)
+
+    # switch 1 -> the leg ends WITHOUT finishing the card, successor inherits it
+    si.live_note_switch(21, "#W7_933", "2.2.2.2")
+    si.live_begin(21, "989122599264", total_oneway=ONEWAY_N,
+                  total_twoway=TWOWAY_N, worker_tag="#W7_933",
+                  worker_ip="2.2.2.2", fresh=False)
+    si.live_sync_remote(21, worker_tag="#W7_933", total_ok=30, total_fail=3)
+
+    # switch 2
+    si.live_note_switch(21, "#W7_973", "3.3.3.3")
+    si.live_begin(21, "989122599264", total_oneway=ONEWAY_N,
+                  total_twoway=TWOWAY_N, worker_tag="#W7_973",
+                  worker_ip="3.3.3.3", fresh=False)
+    si.live_sync_remote(21, worker_tag="#W7_973", total_ok=20, total_fail=1)
+    return si.live_state(21)
+
+
+def test_final_card_totals_every_server():
+    st = _three_leg_run()
+    body = _final(st)
+    ok("• Sent    : 90 · Fail 6" in body,
+       f"the headline is the SUM of all three servers (40+30+20)\n{body}")
+    ok("#W4_211 : 40 ok · 2 fail" in body, "server 1 line")
+    ok("#W7_933 : 30 ok · 3 fail" in body, "server 2 line")
+    ok("#W7_973 : 20 ok · 1 fail" in body, "server 3 line")
+    ok("--| per server (3)" in body, "all three servers are listed")
+    ok("• Best    : #W4_211 (40 ok)" in body,
+       "the best server is named once there is more than one")
+    si._live.clear()
+
+
+def test_final_card_counts_the_switches():
+    st = _three_leg_run()
+    ok("• Switches: 2/3" in _final(st),
+       "the switch counter survives the legs instead of resetting to 0")
+    si._live.clear()
+
+
+def test_final_card_hides_a_split_it_cannot_know():
+    """A remote leg reports only its own job, so after a switch the one-way /
+    two-way buckets describe the LAST leg. Printing them next to a total of 90
+    would contradict it, so the split says '-' instead."""
+    st = _three_leg_run()
+    body = _final(st)
+    ok("• Split   : -" in body, f"the unknowable split is '-'\n{body}")
+    ok("One-way :" not in body, "no misleading per-phase number is printed")
+    si._live.clear()
+
+
+def test_single_server_run_still_shows_the_split():
+    """Nothing is taken away from the normal case: one server, real numbers."""
+    st = _state()
+    for g in RECIPIENTS[:50]:
+        st.record_ok("#W4_211", guid=g)
+    body = _final(st)
+    ok("• Sent    : 50 · Fail 0" in body, "total is right")
+    ok("• Two-way : 44 sent · 0 fail" in body, "two-way split still shown")
+    ok("• One-way : 6 sent · 0 fail" in body, "one-way split still shown")
+    ok("• Best" not in body, "no 'best server' line for a single server")
+
+
+def test_final_card_with_no_server_tally():
+    """Belt and braces: an empty per_worker falls back to the phase buckets
+    instead of reporting zero."""
+    st = _state()
+    st.stats[sp.PHASE_TWOWAY]["sent"] = 7
+    st.per_worker = {}
+    body = _final(st)
+    ok("• Sent    : 7 · Fail 0" in body, "falls back to the bucket total")
+    ok("no per-server tally" in body, "and says the tally is missing")
+
+
+def test_live_total_never_under_reports_after_a_switch():
+    """The live card's last edit and the final card must not disagree."""
+    st = _three_leg_run()
+    body = _render(st)
+    ok("90 ok · 6 fail" in body,
+       f"the live Total line also shows the whole run\n{body}")
+    si._live.clear()
+
+
+def test_orphan_card_is_never_inherited_by_a_new_run():
+    """live_finish is skipped on a handover, so an entry can survive if the
+    successor never started. A BRAND-NEW send must not continue it with the
+    old run's counters."""
+    si._live.clear()
+    si.live_begin(22, "9", total_oneway=5, total_twoway=5, worker_tag="w",
+                  worker_ip="", fresh=True)
+    si._live[22]["msg_id"] = 999
+    si.live_sync_remote(22, worker_tag="w", total_ok=40, total_fail=2)
+    eq(si.live_state(22).total_sent(), 40, "the stale run had 40 sends")
+
+    # a successor leg (resume / post-switch) INHERITS it
+    si.live_begin(22, "9", total_oneway=5, total_twoway=5, worker_tag="w",
+                  worker_ip="", fresh=False)
+    eq(si._live[22]["msg_id"], 999, "a resume keeps the same card")
+    eq(si.live_state(22).total_sent(), 40, "and keeps its counters")
+
+    # a brand-new send does NOT
+    si.live_begin(22, "9", total_oneway=5, total_twoway=5, worker_tag="w",
+                  worker_ip="", fresh=True)
+    eq(si._live[22]["msg_id"], None, "a fresh send starts a NEW card")
+    eq(si.live_state(22).total_sent(), 0, "with zeroed counters")
+    eq(si.live_state(22).per_worker, {}, "and an empty server tally")
+    si._live.clear()
+
+
 def main():
     if "--selftest" not in sys.argv:
         print("usage: send_card_test.py --selftest")
@@ -284,7 +422,14 @@ def main():
                test_switch_keeps_the_same_card,
                test_a_fresh_run_still_gets_a_new_card,
                test_zero_two_way_account,
-               test_legacy_phase_machine_untouched):
+               test_legacy_phase_machine_untouched,
+               test_final_card_totals_every_server,
+               test_final_card_counts_the_switches,
+               test_final_card_hides_a_split_it_cannot_know,
+               test_single_server_run_still_shows_the_split,
+               test_final_card_with_no_server_tally,
+               test_live_total_never_under_reports_after_a_switch,
+               test_orphan_card_is_never_inherited_by_a_new_run):
         try:
             fn()
         except Exception as e:  # noqa: BLE001
