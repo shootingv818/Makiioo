@@ -1,0 +1,15 @@
+[Unit]
+Description=Unified tunnel + proxy guardian (24/7 self-healing and Telegram logs)
+After=network-online.target rubika-panel.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=/opt/rubika-panel/venv/bin/python /opt/rubika-panel/scripts/tunnel_watchdog.py
+Restart=always
+RestartSec=10
+StandardOutput=append:/var/log/tunnel-watchdog.log
+StandardError=append:/var/log/tunnel-watchdog.log
+
+[Install]
+WantedBy=multi-user.target

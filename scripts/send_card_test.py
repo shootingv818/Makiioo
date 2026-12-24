@@ -94,7 +94,7 @@ def _state():
 
 def _render(st, **kw):
     args = dict(phone="989389226350", tag="", worker_tag="#W9_125",
-                worker_ip="45.38.60.138", state=st, elapsed=164,
+                worker_ip="203.0.113.10", state=st, elapsed=164,
                 clock="2026-11-29 17:16:27")
     args.update(kw)
     return sl.render_live(**args)
@@ -174,7 +174,7 @@ def test_remote_totals_split_at_the_boundary():
     si._live.clear()
     si.live_begin(7, "989389226350", total_oneway=ONEWAY_N,
                   total_twoway=TWOWAY_N, worker_tag="#W9_125",
-                  worker_ip="45.38.60.138")
+                  worker_ip="203.0.113.10")
     si.live_sync_remote(7, worker_tag="#W9_125", total_ok=100, total_fail=1)
     st = si.live_state(7)
     two = st.stats[sp.PHASE_TWOWAY]
@@ -209,7 +209,7 @@ def test_switch_keeps_the_same_card():
     si._live.clear()
     si.live_begin(9, "989389226350", total_oneway=ONEWAY_N,
                   total_twoway=TWOWAY_N, worker_tag="#W9_125",
-                  worker_ip="45.38.60.138", twoway_guids=set(TWO_GUIDS))
+                  worker_ip="203.0.113.10", twoway_guids=set(TWO_GUIDS))
     si._live[9]["msg_id"] = 55555        # the card has been posted
     st = si.live_state(9)
     for g in RECIPIENTS[:60]:

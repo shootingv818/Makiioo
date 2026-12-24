@@ -1,0 +1,20 @@
+[Unit]
+Description=Rubika Panel — master
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=root
+WorkingDirectory=/opt/rubika-panel
+EnvironmentFile=/opt/rubika-panel/.env
+ExecStart=/opt/rubika-panel/venv/bin/python /opt/rubika-panel/main.py
+Restart=always
+RestartSec=5
+StandardOutput=journal
+StandardError=journal
+# Reasonable soft limits for a long-running Python service
+LimitNOFILE=65536
+
+[Install]
+WantedBy=multi-user.target

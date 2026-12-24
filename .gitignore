@@ -16,7 +16,7 @@ __pycache__/
 *.pem
 core/data/
 data/sessions/
-status/
+status/data/
 archive/
 backups/
 tmp/

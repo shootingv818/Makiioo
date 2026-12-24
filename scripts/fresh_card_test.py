@@ -38,7 +38,7 @@ def eq(a, b, msg):
 
 def _card(**kw):
     args = dict(phone="989389226350", worker_tag="#W9_125",
-                worker_ip="45.38.60.138", prefix="0913", target=100,
+                worker_ip="203.0.113.10", prefix="0913", target=100,
                 clock="2026-11-29 18:22:05", elapsed=252)
     args.update(kw)
     return fl.render_live(**args)

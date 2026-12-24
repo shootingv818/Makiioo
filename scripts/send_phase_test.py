@@ -183,7 +183,7 @@ def test_per_worker_tally_and_cards():
     eq(st.per_worker["W4_211"], {"sent": 1, "fail": 1}, "per-worker tally")
 
     live = sl.render_live(phone="989166810746", tag="A1", worker_tag="W4_211",
-                          worker_ip="46.8.226.22", state=st, elapsed=252,
+                          worker_ip="203.0.113.21", state=st, elapsed=252,
                           clock="17:42:10")
     ok(live.startswith("| ⚙ - #send"), "live card header")
     ok("ONE-WAY" in live, "shows the current phase")

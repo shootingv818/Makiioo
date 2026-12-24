@@ -116,5 +116,6 @@ and reversal pointers.
 ## به‌روزرسانی جاری (تونل ۲۴ ساعته و نگهبان یکپارچه)
 
 - **تونل SSH خودتعمیری (`workers/worker.py`):** پروب فعال HTTP `/ping` در supervisor، keepalive تنگ‌تر، کش سلامت ۴ ثانیه‌ای و retry خودکار در `ConnectError`.
-- **نگهبان یکپارچه (`scripts/tunnel_watchdog.py`):** سرویس مستقل systemd که تونل و پروکسی‌ها را پایش می‌کند و گزارش قطع (`DOWN`)، اتصال مجدد (`UP` + مدت قطعی) و وضعیت کلی هر ۳۰ دقیقه را مستقیماً به گروه لاگ تلگرام می‌فرستد.
-- سند برنامهٔ توسعه در [ROADMAP.md](ROADMAP.md) و نمونهٔ تنظیمات در `.env.example` است.
+- **انتقال کد و سشن ورکر (`workers/worker_transfer.py` + `workers/worker_api.py`):** نسخهٔ کامل و همگام با مستر در این مخزن قرار گرفت.
+- **نگهبان یکپارچه (`scripts/tunnel_watchdog.py`):** سرویس مستقل systemd (`deploy/systemd/tunnel-watchdog.service`) که گزارش قطع (`DOWN`)، اتصال مجدد (`UP` + مدت قطعی) و وضعیت کلی هر ۳۰ دقیقه را به گروه لاگ می‌فرستد.
+- سند برنامهٔ توسعه در [ROADMAP.md](ROADMAP.md) و سرویس‌های systemd در `deploy/systemd/` قرار دارد.

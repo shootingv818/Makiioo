@@ -36,7 +36,7 @@ KEY=/root/.ssh/tnl
 say(){ printf '\n\033[1m==> %s\033[0m\n' "$*"; }
 die(){ printf '\n\033[31mERROR: %s\033[0m\n' "$*" >&2; exit 1; }
 
-[ -n "$MASTER_IP" ] || die "MASTER_IP is required.  e.g.  MASTER_IP=46.8.100.37 bash iran_tunnel.sh"
+[ -n "$MASTER_IP" ] || die "MASTER_IP is required.  e.g.  MASTER_IP=203.0.113.20 bash iran_tunnel.sh"
 [ "$(id -u)" = "0" ] || die "run as root."
 
 say "1/5 generating the tunnel SSH key (if missing)"

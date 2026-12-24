@@ -71,7 +71,7 @@ sys.modules["db"] = dbm
 
 wkm = types.ModuleType("worker")
 wkm.worker_for_account = lambda acc: ({"id": 1, "tag": "W4_211",
-                                       "ip": "46.8.226.22", "is_master": 0}
+                                       "ip": "203.0.113.21", "is_master": 0}
                                       if acc else None)
 wkm.is_local = lambda w: bool(w and w.get("is_master"))
 sys.modules["worker"] = wkm
@@ -120,7 +120,7 @@ def _reset():
     _tried.clear()
     _state["transfer_ok"] = True
     _state["session"] = {"auth": "AUTH", "private_key": "K"}
-    _state["pick"] = {"id": 2, "tag": "W7_933", "ip": "46.8.226.33",
+    _state["pick"] = {"id": 2, "tag": "W7_933", "ip": "203.0.113.22",
                       "is_master": 0}
     _state["account_worker"].clear()
     _state["settings"].clear()
@@ -144,7 +144,7 @@ def test_successful_transfer_uses_existing_chain():
     res = run(sr.auto_transfer(FakeBot(), 7, "0912"))
     eq(res["ok"], True, "transfer succeeded")
     eq(res["tag"], "W7_933", "new worker tag returned")
-    eq(res["ip"], "46.8.226.33", "new worker ip returned")
+    eq(res["ip"], "203.0.113.22", "new worker ip returned")
     names = [c[0] for c in CALLS]
     eq(names, ["pick_worker_for_transfer", "get_session_blob",
                "_session_transfer_to_worker", "set_account_worker"],
@@ -200,7 +200,7 @@ def test_current_server():
     _reset()
     tag, ip = sr.current_server(_state["accounts"][7])
     eq(tag, "W4_211", "current server tag")
-    eq(ip, "46.8.226.22", "current server ip")
+    eq(ip, "203.0.113.21", "current server ip")
     eq(sr.current_server(None), ("local", ""), "no account -> local")
 
 
