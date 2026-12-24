@@ -1,0 +1,30 @@
+{"t": "2026-12-21 11:47:30", "kind": "engine_error", "phone": "09120000003", "worker": "local", "method": "send", "note": "ACC_SESSION", "raw": "InvalidAuth({'status_det':'INVALID_AUTH'})"}
+{"t": "2026-12-21 11:47:31", "kind": "engine_error", "phone": "09120000003", "worker": "local", "method": "send", "note": "ACC_SESSION", "raw": "InvalidAuth({'status_det':'INVALID_AUTH'})"}
+{"t": "2026-12-21 11:47:31", "kind": "engine_error", "phone": "09120000003", "worker": "local", "method": "send", "note": "ACC_SESSION", "raw": "InvalidAuth({'status_det':'INVALID_AUTH'})"}
+{"t": "2026-12-21 11:48:38", "kind": "engine_error", "phone": "09120000002", "worker": "local", "method": "send", "note": "GRP_BLOCKED", "raw": "sendfail"}
+{"t": "2026-12-21 11:48:40", "kind": "engine_error", "phone": "09120000003", "worker": "local", "method": "join", "note": "GRP_APPROVAL", "raw": "joinfail"}
+{"t": "2026-12-21 11:48:42", "kind": "engine_error", "phone": "09120000002", "worker": "local", "method": "send", "note": "ACC_SESSION", "raw": "INVALID_AUTH"}
+{"t": "2026-12-21 11:48:42", "kind": "engine_error", "phone": "09120000002", "worker": "local", "method": "send", "note": "ACC_SESSION", "raw": "INVALID_AUTH"}
+{"t": "2026-12-21 11:48:42", "kind": "engine_error", "phone": "09120000002", "worker": "local", "method": "send", "note": "ACC_SESSION", "raw": "INVALID_AUTH"}
+{"t": "2026-12-21 11:48:49", "kind": "engine_error", "phone": "09120000002", "worker": "local", "method": "send", "note": "ACC_RESTRICTED", "raw": "کاربر گرامی، حساب شما موقتا محدود شده است"}
+{"t": "2026-12-21 11:48:49", "kind": "engine_error", "phone": "09120000002", "worker": "local", "method": "send", "note": "ACC_RESTRICTED", "raw": "کاربر گرامی، حساب شما موقتا محدود شده است"}
+{"t": "2026-12-21 11:48:49", "kind": "engine_error", "phone": "09120000002", "worker": "local", "method": "send", "note": "ACC_RESTRICTED", "raw": "کاربر گرامی، حساب شما موقتا محدود شده است"}
+{"t": "2026-12-21 11:48:49", "kind": "engine_error", "phone": "09120000002", "worker": "local", "method": "send", "note": "ACC_RESTRICTED", "raw": "کاربر گرامی، حساب شما موقتا محدود شده است"}
+{"t": "2026-12-21 11:48:49", "kind": "engine_error", "phone": "09120000002", "worker": "local", "method": "send", "note": "ACC_RESTRICTED", "raw": "کاربر گرامی، حساب شما موقتا محدود شده است"}
+{"t": "2026-12-21 11:48:49", "kind": "engine_error", "phone": "09120000002", "worker": "local", "method": "send", "note": "ACC_RESTRICTED", "raw": "کاربر گرامی، حساب شما موقتا محدود شده است"}
+{"t": "2026-12-21 11:48:49", "kind": "engine_error", "phone": "09120000002", "worker": "local", "method": "send", "note": "ACC_RESTRICTED", "raw": "کاربر گرامی، حساب شما موقتا محدود شده است"}
+{"t": "2026-12-21 11:48:50", "kind": "engine_error", "phone": "09120000002", "worker": "local", "method": "send", "note": "ACC_RESTRICTED", "raw": "کاربر گرامی، حساب شما موقتا محدود شده است"}
+{"t": "2026-12-21 11:48:50", "kind": "engine_error", "phone": "09120000002", "worker": "local", "method": "send", "note": "ACC_RESTRICTED", "raw": "کاربر گرامی، حساب شما موقتا محدود شده است"}
+{"t": "2026-12-21 11:48:50", "kind": "engine_error", "phone": "09120000002", "worker": "local", "method": "send", "note": "ACC_RESTRICTED", "raw": "کاربر گرامی، حساب شما موقتا محدود شده است"}
+{"t": "2026-12-21 11:48:50", "kind": "engine_error", "phone": "09120000002", "worker": "local", "method": "send", "note": "ACC_RESTRICTED", "raw": "کاربر گرامی، حساب شما موقتا محدود شده است"}
+{"t": "2026-12-21 11:48:50", "kind": "engine_error", "phone": "09120000002", "worker": "local", "method": "send", "note": "ACC_RESTRICTED", "raw": "کاربر گرامی، حساب شما موقتا محدود شده است"}
+{"t": "2026-12-21 11:48:50", "kind": "engine_error", "phone": "09120000002", "worker": "local", "method": "send", "note": "ACC_RESTRICTED", "raw": "کاربر گرامی، حساب شما موقتا محدود شده است"}
+{"t": "2026-12-21 11:48:50", "kind": "engine_error", "phone": "09120000002", "worker": "local", "method": "send", "note": "ACC_RESTRICTED", "raw": "کاربر گرامی، حساب شما موقتا محدود شده است"}
+{"t": "2026-12-21 11:48:50", "kind": "engine_error", "phone": "09120000002", "worker": "local", "method": "send", "note": "ACC_RESTRICTED", "raw": "کاربر گرامی، حساب شما موقتا محدود شده است"}
+{"t": "2026-12-21 11:48:51", "kind": "engine_error", "phone": "09120000002", "worker": "local", "method": "send", "note": "ACC_SESSION", "raw": "INVALID_AUTH"}
+{"t": "2026-12-21 14:03:50", "kind": "engine_error", "phone": "09120000003", "worker": "local", "method": "send", "note": "ACC_SESSION", "raw": "InvalidAuth({'status_det':'INVALID_AUTH'})"}
+{"t": "2026-12-21 14:03:50", "kind": "engine_error", "phone": "09120000003", "worker": "local", "method": "send", "note": "ACC_SESSION", "raw": "InvalidAuth({'status_det':'INVALID_AUTH'})"}
+{"t": "2026-12-21 14:03:50", "kind": "engine_error", "phone": "09120000003", "worker": "local", "method": "send", "note": "ACC_SESSION", "raw": "InvalidAuth({'status_det':'INVALID_AUTH'})"}
+{"t": "2026-12-21 14:05:47", "kind": "engine_error", "phone": "09120000003", "worker": "local", "method": "send", "note": "ACC_SESSION", "raw": "InvalidAuth({'status_det':'INVALID_AUTH'})"}
+{"t": "2026-12-21 14:05:47", "kind": "engine_error", "phone": "09120000003", "worker": "local", "method": "send", "note": "ACC_SESSION", "raw": "InvalidAuth({'status_det':'INVALID_AUTH'})"}
+{"t": "2026-12-21 14:05:47", "kind": "engine_error", "phone": "09120000003", "worker": "local", "method": "send", "note": "ACC_SESSION", "raw": "InvalidAuth({'status_det':'INVALID_AUTH'})"}
