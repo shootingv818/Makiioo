@@ -1535,7 +1535,7 @@ async def handle_session_login(event):
         await event.respond(f"❌ Error picking a worker: {repr(e)[:150]}")
         return
     if not w:
-        await event.respond("❌ No healthy worker is available.")
+        await event.respond("❌ هیچ ورکر ریموت سالمی در دسترس نیست. مستر فقط relay است و مسیر روبیکا ندارد؛ تونل ورکرها و وضعیت Workers را چک کنید.")
         return
     wtag = w.get("tag", "-")
     try:
@@ -6890,7 +6890,7 @@ async def _begin_add_for_phone(event, phone):
         await bot.send_message(event.sender_id, f"❌ Error picking a worker: {repr(e)[:150]}")
         return
     if not w:
-        await bot.send_message(event.sender_id, "❌ No healthy worker is available.")
+        await bot.send_message(event.sender_id, "❌ هیچ ورکر ریموت سالمی در دسترس نیست. مستر فقط relay است و مسیر روبیکا ندارد؛ تونل ورکرها و وضعیت Workers را چک کنید.")
         return
     if not worker.is_local(w):
         await handle_phone_remote(event, phone, w)

@@ -1,3 +1,16 @@
+# نقشهٔ فایل‌های فعلی پروژه (به‌روز شده ۲۰۲۵-۱۲-۲۵)
+
+برای تصویر دقیق ساختار فعلی به [docs/STRUCTURE.md](../docs/STRUCTURE.md) و [docs/LIVE_STATUS.md](../docs/LIVE_STATUS.md) مراجعه کنید.
+
+- `main.py`, `config.py` — نقطهٔ ورود و پیکربندی.
+- `bot_app/bot.py` — منطق اصلی بات مدیریتی و کارت‌های پنل.
+- `workers/worker.py` — اتصال به ورکرها، تونل SSH خودتعمیری و انتخاب ورکر.
+- `workers/worker_api.py` — API سمت ورکر (ورکر ۹ روی سرور ایران).
+- `workers/worker_transfer.py` — انتقال سشن و کد بین ورکرها.
+- `scripts/tunnel_watchdog.py` — نگهبان یکپارچهٔ تونل و گزارش به گروه لاگ.
+
+---
+
 # نقشه و نکات پروژه Makiioo (MAD)
 
 > این فایل برای آپدیت‌های بعدی نوشته شده. قبل از هر تغییر بخوانش.

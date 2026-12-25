@@ -482,7 +482,10 @@ def _build_app():
             # Return a clean JSON answer so the panel can say "wrong code"
             # instead of showing a raw HTTP 500.
             msg = str(e)
-            if "CodeIsInvalid" in msg or "code" in msg.lower():
+            low = msg.lower()
+            # Only genuine wrong-code tokens (not status_code / decode / expired).
+            if ("codeisinvalid" in low or "code_is_invalid" in low
+                    or "invalid code" in low):
                 return {"ok": False, "error": "invalid_code",
                         "detail": msg[:160], "needs_code": True}
             return {"ok": False, "error": "login_failed",

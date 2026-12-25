@@ -1,24 +1,12 @@
-.env
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
 .venv/
 venv/
-__pycache__/
-*.pyc
-*.pyo
-*.log
-*.bak*
-*.db
-*.db-*
-*.sqlite*
-*.session*
+
+# Secrets & runtime data (NEVER commit these)
+.env
+data/
+*.session
 *.session-journal
-*.tdata
-*.key
-*.pem
-core/data/
-data/sessions/
-status/data/
-archive/
-backups/
-tmp/
-probe.rp
-.DS_Store

@@ -54,16 +54,21 @@ cd /opt/rubika-panel && git fetch origin feat/caption-file-and-panel \
 ## فایل‌های pinned — byte-identical بمانند
 
 ```
-core/            rubika/rubika_client.py    workers/worker.py
+core/            rubika/rubika_client.py
 main.py          config.py                  portal/
 rubika/features.py                          rubika/login_code.py
 ```
 تأیید (خروجیِ خالی = درست):
 ```bash
 git diff --stat origin/refactor/rubika-only-structure -- core/ \
-  rubika/rubika_client.py workers/worker.py main.py config.py portal/ \
+  rubika/rubika_client.py main.py config.py portal/ \
   rubika/features.py rubika/login_code.py
 ```
+
+
+> workers/worker.py دیگر pinned نیست (از ۲۰۲۵-۱۲-۲۵): تانل خوددرمان TUNNEL_HEAL_V1 و رفع ۱۲ ایراد
+> نیازمند تغییر open_tunnel / api_call / close_tunnel و انتخاب ورکر در خود همین فایل بود.
+
 رفتارِ درست: ماژولِ ایزولهٔ نو بساز که اینها را **صدا بزند**. مشکلِ مسیرِ داده
 با symlink در Dockerfile حل شد، نه با ویرایشِ `db.py`.
 
@@ -167,3 +172,35 @@ gh api repos/{owner}/{repo}/pulls -f ...      # ✅ ساختِ PR
 gh pr create / gh pr view / gh issue          # ❌ GraphQL، همیشه fail
 gh api "repos/shootingv818/Makiioo/pulls?state=all&per_page=10"
 ```
+
+
+---
+
+## وضعیت کد زنده (تازه‌ترین مرجع عملیاتی)
+
+# وضعیت زندهٔ پروژه و معماری تونل
+
+تاریخ آخرین بررسی: ۲۵ دسامبر ۲۰۲۵ · منبع حقیقت: پوشهٔ `/opt/rubika-panel` روی سرور مستر.
+
+## خلاصهٔ وضعیت فعلی
+- سرویس پنل روی مستر: `rubika-panel.service` (`active`).
+- سرویس نگهبان تونل روی مستر: `tunnel-watchdog.service` (`active`)، بدون ری‌استارت کور پنل در صورت قطعی تونل.
+- ورکر فعال اصلی: ورکر ایران `#W_IR_215` (شناسه ۹ در دیتابیس). ورکر `local` (شناسه ۱) خود مستر است.
+- تمام اکانت‌های فعال به `worker_id` مربوط به ورکر ایران تخصیص داده شده‌اند.
+
+## تفکیک مهم: ورکر در برابر پروکسی
+- **ورکر:** سرور مستقلی است که کانتینر API ورکر و سشن‌های روبیکا روی آن اجرا می‌شود (ورکر ایران `81.12.54.215`).
+- **پروکسی‌های `proxy_pack`:** دو سرویس Xray کلاینت روی خودِ مستر (`IR-114` روی پورت محلی 10860 و `IR-157` روی پورت محلی 10861) هستند که در دیتابیس فعال مانده‌اند ولی در کد فعلی `core/`، `rubika/`، `bot_app/` و `workers/` مسیری به آن‌ها ارجاع نمی‌شود. نگهبان صرفاً وضعیت آن‌ها را پایش می‌کند.
+
+## منطق تونل SSH و خودتعمیری
+- فایل اصلی: workers/worker.py (دیگر pinned نیست).
+- open_tunnel یک local_port تصادفی روی مستر به api_port روی ورکر فوروارد می‌کند.
+- پورت فعالِ پنل برای هر ورکر در /run/rubika-tunnels.json ذخیره می‌شود تا نگهبان دقیقاً روی تونل زندهٔ پنل پروب بزند.
+- نگهبان هر ۱۲ ثانیه پروب TCP SSH و HTTP /ping می‌زند؛ پس از ۲ خطای پشت‌سرهم کارت DOWN و با برگشت سلامت کارت UP همراه با مدت دقیق قطعی (از تیک اولین خطا) به گروه لاگ ارسال می‌شود.
+- گزارش وضعیت دوره‌ای هر ۳۰ دقیقه ارسال می‌شود.
+
+## نکته‌های به‌روزرسانی و دیپلوی
+- دکمهٔ Update All در bot_app/bot.py کد ورکرها را با git fetch origin main از گیت‌هاب می‌گیرد؛ بنابراین فایل‌های سمت ورکر (مثل workers/worker_api.py) باید در گیت‌هاب به‌روز باشند تا Update All روی ورکرها اعمال کند.
+- اصلاح مربوط به invalid_code در worker_api.py روی مستر اعمال شده و در این مخزن نیز ثبت می‌شود.
+- بکاپ فایل‌های پیش از آخرین پچ روی مستر: /opt/fix12_backup_20261225_002845.
+

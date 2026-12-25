@@ -74,7 +74,9 @@ async def pick_worker_for_transfer(exclude_ids: list = None,
     # Only health-check when there are real remote workers
     if verify and remotes:
         await worker.check_all(workers)
-        workers = db.list_enabled_workers()  # reload with fresh health
+        workers = db.list_enabled_workers()
+        # rebuild remotes from freshly reloaded rows (health status changed)
+        remotes = [w for w in workers if not worker.is_local(w)]  # reload with fresh health
 
     # The master is a RELAY only: never a transfer target while a remote
     # worker exists. Local-only installs keep the old master fallback.

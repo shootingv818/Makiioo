@@ -113,9 +113,10 @@ and reversal pointers.
 
 ---
 
-## به‌روزرسانی جاری (تونل ۲۴ ساعته و نگهبان یکپارچه)
+## معماری فعلی و تغییرات اخیر (۲۵ دسامبر ۲۰۲۵)
 
-- **تونل SSH خودتعمیری (`workers/worker.py`):** پروب فعال HTTP `/ping` در supervisor، keepalive تنگ‌تر، کش سلامت ۴ ثانیه‌ای و retry خودکار در `ConnectError`.
-- **انتقال کد و سشن ورکر (`workers/worker_transfer.py` + `workers/worker_api.py`):** نسخهٔ کامل و همگام با مستر در این مخزن قرار گرفت.
-- **نگهبان یکپارچه (`scripts/tunnel_watchdog.py`):** سرویس مستقل systemd (`deploy/systemd/tunnel-watchdog.service`) که گزارش قطع (`DOWN`)، اتصال مجدد (`UP` + مدت قطعی) و وضعیت کلی هر ۳۰ دقیقه را به گروه لاگ می‌فرستد.
-- سند برنامهٔ توسعه در [ROADMAP.md](ROADMAP.md) و سرویس‌های systemd در `deploy/systemd/` قرار دارد.
+برای اطلاعات دقیق و به‌روز دربارهٔ معماری تونل، ورکرها، نگهبان و وضعیت کد زنده به این اسناد مراجعه کنید:
+- [ROADMAP.md](ROADMAP.md) — نقشهٔ راه کامل پروژه (فازهای انجام‌شده و برنامهٔ آینده).
+- [docs/LIVE_STATUS.md](docs/LIVE_STATUS.md) — وضعیت زندهٔ سرورها، تونل SSH، نگهبان و نکته‌های دیپلوی.
+- `deploy/systemd/` — فایل‌های سرویس `rubika-panel.service` و `tunnel-watchdog.service` که روی مستر اجرا می‌شوند.
+- `scripts/tunnel_watchdog.py` — نگهبان یکپارچه با گزارش قطع و وصل به گروه لاگ تلگرام.

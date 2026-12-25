@@ -6,7 +6,8 @@ ENV = "/opt/rubika-panel/.env"
 STATE = "/var/lib/tunnel-guardian/state.json"
 PERIOD = 12
 HEARTBEAT = 1800
-RESTART_COOLDOWN = 180
+START_TS = time.time()
+TICKS = 0
 TOK = None
 CHAT = None
 
@@ -33,7 +34,7 @@ def tg(text):
     url = "https://api.telegram.org/bot" + TOK + "/sendMessage"
     body = {"chat_id": int(CHAT), "text": text, "disable_web_page_preview": True}
     data = json.dumps(body).encode()
-    for attempt in range(2):
+    for _ in range(2):
         try:
             req = urllib.request.Request(url, data=data, headers={"Content-Type": "application/json"})
             r = urllib.request.urlopen(req, timeout=12)
@@ -53,6 +54,10 @@ def query(sql, args=()):
     except Exception as e:
         log("db err: %s" % e)
         return []
+
+
+def table_exists(name):
+    return bool(query("select 1 from sqlite_master where type=\"table\" and name=?", (name,)))
 
 
 def tcp_ping(host, port, timeout=5):
@@ -112,30 +117,6 @@ def tunnel_ports():
     except Exception:
         return {}
 
-def _unused_probe(wid):
-    code = (
-        "import asyncio,sys\n"
-        "for x in (core,workers,rubika,bot_app): sys.path.insert(0,/opt/rubika-panel/+x)\n"
-        "sys.path.insert(0,/opt/rubika-panel)\n"
-        "import core.db as db, workers.worker as W\n"
-        "async def m():\n"
-        "    w=dict(db.get_worker(%d))\n"
-        "    w.pop(local_port,None)\n"
-        "    await W.open_tunnel(w, force=True)\n"
-        "    r=await W.api_call(w,GET,/ping,timeout=6)\n"
-        "    print(OK if r.get(ok) else BAD)\n"
-        "    await W.close_tunnel(%d)\n"
-        "asyncio.run(m())\n"
-    ) % (int(wid), int(wid))
-    t0 = time.time()
-    try:
-        out = subprocess.run(["/opt/rubika-panel/venv/bin/python", "-c", code],
-                             capture_output=True, text=True, timeout=25, cwd="/opt/rubika-panel")
-        ok = "OK" in out.stdout
-        return ok, int((time.time() - t0) * 1000)
-    except Exception:
-        return False, int((time.time() - t0) * 1000)
-
 
 def measure_all():
     rows = query("select id, tag, ip, ssh_port, api_port, enabled, status from workers order by id")
@@ -143,30 +124,68 @@ def measure_all():
     for wid, tag, ip, ssh_port, lport, en, wst in rows:
         if not en or ip in ("local", "", None):
             continue
-        out[str(wid)] = {"tag": tag, "ip": ip, "ssh_port": ssh_port or 22, "lport": lport, "wst": wst}
-    for k, info in out.items():
+        out[str(wid)] = {"tag": tag, "ip": ip, "ssh_port": ssh_port or 22, "lport": None, "wst": wst}
+    # FIX #1 & #11: read port map ONCE, and look up by THIS worker key wid_s (not leaked wid)
+    pm = tunnel_ports()
+    for wid_s, info in out.items():
         info["tcp_ok"], info["tcp_ms"] = tcp_ping(info["ip"], info["ssh_port"])
-        pm = tunnel_ports()
-        lport = pm.get(str(wid))
+        lport = pm.get(wid_s)
         info["lport"] = lport
-        info["http_ok"], info["http_ms"] = (http_ping(lport, timeout=5) if lport else (False, -1))
+        info["http_ok"], info["http_ms"] = (
+            http_ping(lport, timeout=5) if lport else (False, -1))
         info["tunnel_ok"] = info["tcp_ok"] and info["http_ok"]
     proxies = {}
-    for pid, label, h, p, ex in query("select id, label, socks_host, socks_port, exit_ip from proxy_pack where enabled=1"):
-        ok, ms = socks_ping(h, p)
-        proxies[str(pid)] = {"label": label, "ok": ok, "ms": ms, "exit_ip": ex, "via": "%s:%s" % (h, p)}
+    # FIX #3: guard table lookup so a missing proxy_pack never spams db err
+    if table_exists("proxy_pack"):
+        for pid, label, h, p, ex in query("select id, label, socks_host, socks_port, exit_ip from proxy_pack where enabled=1"):
+            ok, ms = socks_ping(h, p)
+            proxies[str(pid)] = {"label": label, "ok": ok, "ms": ms, "exit_ip": ex, "via": "%s:%s" % (h, p)}
     return out, proxies, unit_prop("rubika-panel", "ActiveState"), unit_prop("rubika-panel", "SubState")
 
 
+LINE = "-------------------------------"
+FOOTER = "--| Guard : TUNNEL-GUARDIAN"
+
+def panel_card(tag, rows, footer=FOOTER):
+    out = "| " + tag + "\n" + LINE + "\n" + "\n".join(rows) + "\n" + LINE
+    if footer:
+        out += "\n" + footer
+    return out
+
 def w_detail(info):
     return "port=%s | tcp=%s(%dms) | http=%s(%dms)" % (
-        info["lport"], "OK" if info["tcp_ok"] else "FAIL", info["tcp_ms"],
+        info.get("lport") or "-",
+        "OK" if info["tcp_ok"] else "FAIL", info["tcp_ms"],
         "OK" if info["http_ok"] else "FAIL", info["http_ms"])
 
+def short_cause(info):
+    if not info["tcp_ok"]:
+        return "SSH port unreachable (server/network down)"
+    if not info.get("lport"):
+        return "Tunnel port closed / rebuilding"
+    return "Half-open SSH link (HTTP /ping timeout)"
 
-def card(title, lines):
-    return "%s - #tunnel_guard\n------------------------------\n%s\n------------------------------\n--| Guard : TUNNEL-GUARDIAN" % (title, lines)
+def fmt_dur(sec):
+    sec = max(0, int(sec))
+    m, s = divmod(sec, 60)
+    return "%dm %02ds" % (m, s) if m else "%ds" % s
 
+def proxy_summary(px):
+    if not px:
+        return "none active"
+    return ", ".join("%s:%s(%dms)" % (p["label"], "UP" if p["ok"] else "DOWN", p["ms"]) for p in px.values())
+def status_rows(st, wk, px, pact, psub):
+    up = time.time() - START_TS
+    rows = [
+        "• Guard uptime : %s" % fmt_dur(up),
+        "• Panel        : %s/%s" % (pact, psub),
+        "• Total cuts   : %d (reconnected %d)" % (st.get("cuts", 0), st.get("reconnects", 0)),
+    ]
+    for wid, info in wk.items():
+        rows.append("• Worker       : %s — %s (%s)" % (info["tag"], "UP" if info["tunnel_ok"] else "DOWN", info["ip"]))
+        rows.append("•   Detail      : %s" % w_detail(info))
+    rows.append("• Proxies       : %s" % proxy_summary(px))
+    return rows
 
 def main():
     load_env()
@@ -174,16 +193,19 @@ def main():
     st.setdefault("workers", {})
     st.setdefault("proxies", {})
     fails = {}
+    first_fail_ts = {}
     prox_fails = {}
-    last_restart = 0.0
-    log("unified guardian started")
-    tg(card("START", "\n".join([
+    pact = unit_prop("rubika-panel", "ActiveState")
+    psub = unit_prop("rubika-panel", "SubState")
+    log("unified guardian started (clean panel_card format)")
+    tg(panel_card("🛡 - #tunnel_guard", [
         "• State      : ACTIVE (self-healing + live log)",
-        "• Tunnel chk : every %ds (ssh port + HTTP /ping)" % PERIOD,
+        "• Panel      : %s/%s" % (pact, psub),
+        "• Tunnel chk : every %ds (ssh tcp + HTTP /ping)" % PERIOD,
         "• Heartbeat  : every %d min" % (HEARTBEAT // 60),
-        "• Cuts so far: %d" % st.get("cuts", 0),
-    ])))
-
+        "• Total cuts : %d (reconnected %d)" % (st.get("cuts", 0), st.get("reconnects", 0)),
+        "• Proxies    : checked every %ds" % PERIOD,
+    ]))
     while True:
         try:
             wk, px, pact, psub = measure_all()
@@ -191,74 +213,82 @@ def main():
             for wid, info in wk.items():
                 tag = info["tag"]
                 wst = st["workers"].get(wid, {"up": True})
-                fails[wid] = 0 if info["tunnel_ok"] else fails.get(wid, 0) + 1
-                # State machine per worker: only report cuts/reconnects on real transitions
-                # Skip round while port file is being rewritten during a rebuild.
+                if info["tunnel_ok"]:
+                    fails[wid] = 0
+                else:
+                    fails[wid] = fails.get(wid, 0) + 1
+                    if wid not in first_fail_ts:
+                        first_fail_ts[wid] = now
+                cur_up = wst.get("up", True)
+
                 if not info.get("lport") and fails[wid] < 2:
                     continue
-                cur_up = wst.get("up", True)
-                if cur_up:
-                    if fails[wid] >= 2 and pact == "active" and psub == "running":
-                        st["cuts"] = st.get("cuts", 0) + 1
-                        st["workers"][wid] = {"up": False, "down_since": now}
-                        tg(card("DOWN", "\n".join([
-                            "• Event     : DISCONNECTED",
-                            "• Worker    : %s (#%s)" % (tag, wid),
-                            "• IP        : %s" % info["ip"],
-                            "• Tunnel    : %s" % w_detail(info),
-                            "• Panel     : %s/%s" % (pact, psub),
-                            "• Action    : auto-healing via supervisor",
-                        ])))
-                        log("CUT worker %s (%s) %s" % (wid, tag, w_detail(info)))
-                else:
-                    if info["tunnel_ok"]:
-                        dt = int(now - wst.get("down_since", now))
-                        st["reconnects"] = st.get("reconnects", 0) + 1
-                        st["workers"][wid] = {"up": True}
-                        tg(card("UP", "\n".join([
-                            "• Event      : RECONNECTED",
-                            "• Worker     : %s (#%s)" % (tag, wid),
-                            "• IP         : %s" % info["ip"],
-                            "• Downtime   : %ds" % dt,
-                            "• Tunnel now : %s" % w_detail(info),
-                        ])))
-                        log("UP worker %s downtime=%ds" % (wid, dt))
 
-            # proxy status + transitions
+                if cur_up and fails[wid] >= 2 and pact == "active" and psub == "running":
+                    st["cuts"] = st.get("cuts", 0) + 1
+                    ft = first_fail_ts.get(wid, now)
+                    st["workers"][wid] = {"up": False, "down_since": ft}
+                    tg(panel_card("🔴 - #tunnel_guard", [
+                        "• Status     : DISCONNECTED",
+                        "• Worker     : %s (#%s)" % (tag, wid),
+                        "• Server IP  : %s" % info["ip"],
+                        "• Tunnel     : %s" % w_detail(info),
+                        "• Probe fails: %d in a row" % fails[wid],
+                        "• Cause      : %s" % short_cause(info),
+                        "• Cut count  : %d (reconnected so far: %d)" % (st["cuts"], st.get("reconnects", 0)),
+                        "• Panel      : %s/%s" % (pact, psub),
+                        "• Action     : auto-heal running (no blind restart)",
+                    ]))
+                    log("CUT worker %s (%s) %s" % (wid, tag, w_detail(info)))
+                elif (not cur_up) and info["tunnel_ok"]:
+                    ft = wst.get("down_since", now)
+                    dt = int(now - ft)
+                    st["reconnects"] = st.get("reconnects", 0) + 1
+                    first_fail_ts.pop(wid, None)
+                    st["workers"][wid] = {"up": True}
+                    tg(panel_card("🟢 - #tunnel_guard", [
+                        "• Status     : RECONNECTED",
+                        "• Worker     : %s (#%s)" % (tag, wid),
+                        "• Server IP  : %s" % info["ip"],
+                        "• Downtime   : %s (%ds)" % (fmt_dur(dt), dt),
+                        "• Tunnel now : 127.0.0.1:%s" % info["lport"],
+                        "• Probe now  : tcp=%dms | http=%dms" % (info["tcp_ms"], info["http_ms"]),
+                        "• Heal count : %d (total cuts: %d)" % (st["reconnects"], st.get("cuts", 0)),
+                        "• Proxies    : %s" % proxy_summary(px),
+                    ]))
+                    log("UP worker %s downtime=%ds" % (wid, dt))
+
             pnotes = []
             for pid, pr in px.items():
                 pst = st["proxies"].get(pid, {"ok": pr["ok"]})
                 prox_fails[pid] = 0 if pr["ok"] else prox_fails.get(pid, 0) + 1
+                st["proxies"][pid] = {"ok": pr["ok"]}
                 if pst.get("ok") and prox_fails[pid] >= 2:
                     st["proxies"][pid] = {"ok": False}
-                    tg(card("PROXY", "\n".join([
+                    tg(panel_card("🔴 - #proxy_guard", [
+                        "• Status  : PROXY DOWN",
                         "• Proxy   : %s (%s)" % (pr["label"], pr["via"]),
-                        "• Status  : DOWN",
-                        "• Socks   : timeout/refused",
-                    ])))
+                        "• Exit IP : %s" % pr.get("exit_ip"),
+                        "• Fails   : %d checks failed" % prox_fails[pid],
+                        "• All now : %s" % proxy_summary(px),
+                    ]))
                 elif (not pst.get("ok")) and pr["ok"]:
                     st["proxies"][pid] = {"ok": True}
-                    tg(card("PROXY", "\n".join([
-                        "• Proxy  : %s (%s)" % (pr["label"], pr["via"]),
-                        "• Status : UP again (%dms)" % pr["ms"],
-                    ])))
-                st["proxies"][pid] = {"ok": pr["ok"]}
-                pnotes.append("%s:%s(%dms)" % (pr["label"], "UP" if pr["ok"] else "DOWN", pr["ms"]))
+                    tg(panel_card("🟢 - #proxy_guard", [
+                        "• Status  : PROXY UP",
+                        "• Proxy   : %s (%s)" % (pr["label"], pr["via"]),
+                        "• Ping    : %dms" % pr["ms"],
+                        "• Exit IP : %s" % pr.get("exit_ip"),
+                        "• All now : %s" % proxy_summary(px),
+                    ]))
+                pnotes.append("%s:%s" % (pr["label"], "UP" if pr["ok"] else "DOWN"))
 
-            # heartbeat status card
             if now - st.get("last_hb", 0) >= HEARTBEAT:
                 st["last_hb"] = now
-                lines = [
-                    "• Guard      : ALIVE (%s UTC)" % time.strftime("%H:%M:%S", time.gmtime()),
-                    "• Cuts total : %d (reconnects %d)" % (st.get("cuts", 0), st.get("reconnects", 0)),
-                    "• Panel      : %s/%s" % (pact, psub),
-                ]
-                for wid, info in wk.items():
-                    lines.append("• %s: %s | %s" % (info["tag"], "UP" if info["tunnel_ok"] else "DOWN", w_detail(info)))
-                lines.append("• Proxies    : %s" % (", ".join(pnotes) if pnotes else "none"))
-                tg(card("STATUS", "\n".join(lines)))
+                tg(panel_card("📊 - #tunnel_status", status_rows(st, wk, px, pact, psub)))
             save_state(st)
-            log("tick up=" + ",".join(k + ":" + str(v["tunnel_ok"]) for k, v in wk.items()) + " proxies=" + str(len(px)) + " pnotes=" + ",".join(pnotes))
+            log("tick up=" + ",".join(k + ":" + str(v["tunnel_ok"]) for k, v in wk.items()) +
+                " proxies=" + str(len(px)) + " pnotes=" + ",".join(pnotes))
         except Exception as e:
             log("loop err: %s" % e)
         time.sleep(PERIOD)

@@ -39,7 +39,7 @@ IMAGE = "v2rubby-worker"
 
 # in-memory: worker_id -> {"conn":.., "listener":.., "local_port":int}
 _tunnels: dict = {}
-_HEALTH_CACHE: dict = {}
+_tunnel_verified_at: dict = {}
 _TUNNEL_PORTS_FILE = "/run/rubika-tunnels.json"
 _tunnel_locks: dict = {}
 # in-memory health cache: worker_id -> {"status","ping_ms","file_ok","ts","mono"}
@@ -409,11 +409,10 @@ async def _verify_tunnel_http(wid: int, timeout: float = 6.0) -> bool:
 def _write_tunnel_ports():
     try:
         import json, os
-        import json as _json
         m = {str(k): v["local_port"] for k, v in _tunnels.items() if isinstance(v, dict) and "local_port" in v}
         tmp = _TUNNEL_PORTS_FILE + ".tmp"
         with open(tmp, "w") as f:
-            _json.dump(m, f)
+            json.dump(m, f)
         os.replace(tmp, _TUNNEL_PORTS_FILE)
     except Exception:
         pass
@@ -430,11 +429,11 @@ async def open_tunnel(worker: dict, force: bool = False) -> int:
         existing = _tunnels.get(wid)
         if existing and not force:
             now = time.time()
-            if now - _HEALTH_CACHE.get(wid, 0) < 4.0:
+            if now - _tunnel_verified_at.get(wid, 0) < 4.0:
                 _write_tunnel_ports()
                 return existing["local_port"]
             if await _verify_tunnel_http(wid, timeout=5.0):
-                _HEALTH_CACHE[wid] = now
+                _tunnel_verified_at[wid] = now
                 _heal_fail_streak[wid] = 0
                 _write_tunnel_ports()
                 return existing["local_port"]
@@ -456,14 +455,14 @@ async def open_tunnel(worker: dict, force: bool = False) -> int:
             raise
         local_port = listener.get_port()
         _tunnels[wid] = {"conn": conn, "listener": listener, "local_port": local_port}
-        _HEALTH_CACHE[wid] = time.time()
+        _tunnel_verified_at[wid] = time.time()
         _write_tunnel_ports()
         _heal_fail_streak[wid] = 0
         return local_port
 
 
 async def close_tunnel(worker_id: int):
-    _HEALTH_CACHE.pop(worker_id, None)
+    _tunnel_verified_at.pop(worker_id, None)
     t = _tunnels.pop(worker_id, None)
     _write_tunnel_ports()
     if not t:
@@ -650,6 +649,9 @@ async def api_call(worker: dict, method: str, path: str, payload: dict = None,
 # --------------------------------------------------------------------------- #
 # Health checks (parallel + cache).
 # --------------------------------------------------------------------------- #
+    raise RuntimeError("api_call: retry loop exhausted without a result")
+
+
 async def _tcp_ping(host: str, port: int, timeout: float = 5.0) -> int:
     """Return latency in ms to open a TCP connection, or -1 on failure."""
     start = time.monotonic()
@@ -795,7 +797,9 @@ async def pick_worker_for_login(verify: bool = True, exclude_id=None) -> dict:
     # a local-only (master-as-worker) setup behaves exactly like before.
     if verify and remotes:
         await check_all(workers)
-        workers = db.list_enabled_workers()  # reload fresh health
+        workers = db.list_enabled_workers()
+        # rebuild remotes from freshly reloaded rows (health status changed)
+        remotes = [w for w in workers if not is_local(w)]  # reload fresh health
 
     def load(w):
         return db.count_accounts_on_worker(w["id"])
